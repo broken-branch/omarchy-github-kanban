@@ -1,0 +1,84 @@
+{
+  "pr view 10": {
+    "number": 10,
+    "title": "PR detail",
+    "body": "First line\nSecond line",
+    "createdAt": "2026-09-17T09:00:00Z",
+    "state": "OPEN",
+    "author": {
+      "login": "ada"
+    },
+    "labels": [
+      {
+        "name": "feature"
+      }
+    ],
+    "assignees": [
+      {
+        "login": "ben"
+      }
+    ],
+    "updatedAt": "2026-09-18T15:00:00Z",
+    "isDraft": false,
+    "statusCheckRollup": [
+      {
+        "name": "test",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS"
+      }
+    ],
+    "reviewDecision": "APPROVED",
+    "mergeStateStatus": "CLEAN",
+    "closingIssuesReferences": [
+      {
+        "number": 2
+      }
+    ]
+  },
+  "pr view 9": {
+    "number": 9,
+    "title": "Merged PR detail",
+    "body": "Merged body",
+    "createdAt": "2026-09-15T09:00:00Z",
+    "state": "MERGED",
+    "author": {
+      "login": "ada"
+    },
+    "labels": [],
+    "assignees": [],
+    "updatedAt": "2026-09-17T12:00:00Z",
+    "isDraft": false,
+    "statusCheckRollup": [
+      {
+        "name": "test",
+        "status": "COMPLETED",
+        "conclusion": "FAILURE"
+      }
+    ],
+    "reviewDecision": "CHANGES_REQUESTED",
+    "mergeStateStatus": "DIRTY",
+    "closingIssuesReferences": []
+  },
+  "issue view 1": {
+    "number": 1,
+    "title": "Issue detail",
+    "body": "Issue body",
+    "createdAt": "2026-09-16T09:00:00Z",
+    "author": null,
+    "labels": [],
+    "assignees": [],
+    "updatedAt": "2026-09-18T10:00:00Z",
+    "blockedBy": [
+      {
+        "number": 21,
+        "state": "OPEN",
+        "title": "Required API change"
+      },
+      {
+        "number": 22,
+        "state": "CLOSED",
+        "title": "Completed prerequisite"
+      }
+    ]
+  }
+}

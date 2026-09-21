@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.broken-branch.kanban",
+  "name": "Kanban for GitHub",
+  "version": "1.0.0",
+  "author": "broken-branch",
+  "license": "MIT",
+  "description": "Open your GitHub issues and pull requests as project boards.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml",
+    "service": "Service.qml"
+  },
+  "barWidget": {
+    "displayName": "Kanban for GitHub",
+    "description": "Project lane counts and board windows.",
+    "category": "Development",
+    "aliases": [
+      "kanban",
+      "github",
+      "issues",
+      "pull requests"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 300,
+      "badgeLane": "Review"
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh all projects (seconds)",
+        "min": 60,
+        "max": 3600,
+        "defaultValue": 300
+      },
+      {
+        "key": "badgeLane",
+        "type": "enum",
+        "label": "Badge lane",
+        "options": [
+          "Review",
+          "Blocked",
+          "None"
+        ],
+        "defaultValue": "Review"
+      }
+    ]
+  },
+  "keepLoaded": true
+}

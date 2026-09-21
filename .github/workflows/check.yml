@@ -1,0 +1,18 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted", "Linux", "omarchy-githubkanban"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Portable fixture checks
+        run: sh scripts/check-portable

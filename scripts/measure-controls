@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Measure stock and app controls in separate, identically configured QML roots."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--scale", default="1")
+parser.add_argument("--font", type=int, default=12)
+args = parser.parse_args()
+ROOT = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory(prefix="kanban-metrics-") as tmp:
+    tree = Path(tmp)
+    measured = []
+    for variant, source in (("stock", Path("/usr/share/omarchy/shell")), ("app", ROOT / "app")):
+        missing = [str(path) for path in (source / "Ui", source / "Ui/Button.qml") if not path.exists()]
+        if missing:
+            print(f"measure-controls: skipping {variant}; missing reference: {', '.join(missing)}")
+            continue
+        app = tree / variant
+        app.mkdir()
+        for module in ("Ui", "Commons"):
+            shutil.copytree(source / module, app / module)
+        (app / "shell.qml").write_text('''import QtQuick
+import Quickshell
+import qs.Ui as Ui
+import qs.Commons
+ShellRoot {
+    FloatingWindow {
+        visible: true
+        implicitWidth: 600
+        implicitHeight: 240
+        Column {
+            Ui.Button { id: button; text: "Refresh"; focusable: true }
+            Ui.TextField { id: field; text: "Refresh" }
+            Ui.SearchableDropdown { id: picker; value: "Refresh"; options: ["Refresh"] }
+            TextMetrics { id: metrics; text: "Refresh"; font.family: Style.font.family; font.pixelSize: Style.font.body }
+        }
+    }
+    Timer {
+        interval: 600; running: true
+        onTriggered: {
+            console.log("METRICS " + JSON.stringify({
+                Button: {width: button.implicitWidth, height: button.implicitHeight, paddingX: button.horizontalPadding, paddingY: button.verticalPadding, font: button.fontSize},
+                TextField: {width: field.implicitWidth, height: field.implicitHeight, paddingX: field.horizontalPadding, paddingY: field.verticalPadding, font: field.font.pixelSize},
+                SearchableDropdown: {width: picker.implicitWidth, height: picker.implicitHeight, paddingX: Style.spacing.controlPaddingX, paddingY: (picker.rowHeight - metrics.height) / 2, font: Style.font.body},
+                textWidth: metrics.advanceWidth}));
+            Qt.quit();
+        }
+    }
+}
+'''.replace('ShellRoot {', 'ShellRoot {\n    ThemeSource {}' if variant == 'app' else 'ShellRoot {'))
+        home = tree / (variant + "-home")
+        home.mkdir()
+        theme = home / ".local/state/omarchy/current/theme"
+        theme.mkdir(parents=True)
+        (theme / "colors.toml").write_text('foreground="#cacccc"\nbackground="#101315"\n')
+        (theme / "shell.toml").write_text(f'[font]\nbase-size={args.font}\n')
+        env = dict(os.environ, HOME=str(home), QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=args.scale,
+                   QS_DISABLE_CRASH_HANDLER="1", QS_DISABLE_FILE_WATCHER="1")
+        result = subprocess.run(["qs", "-p", str(app), "-n"], env=env, capture_output=True, text=True, timeout=15)
+        lines = [line.split("METRICS ", 1)[1] for line in result.stdout.splitlines() if "METRICS " in line]
+        if result.returncode or not lines:
+            raise SystemExit(result.stdout + result.stderr)
+        print(json.dumps({"variant": variant, "scale": args.scale, "baseFont": args.font, **json.loads(lines[-1])}))
+        measured.append(variant)
+    if measured == ["stock", "app"]:
+        print("measure-controls: comparison output (stock and app)")
+    else:
+        print(f"measure-controls: app-only output; unavailable references: {', '.join(sorted(set(('stock', 'app')) - set(measured)))}")

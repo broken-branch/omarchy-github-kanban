@@ -1,0 +1,36 @@
+# Local credentials and environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Python caches and local tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# QML/Qt and editor output
+.qmlls.ini
+.cache/
+.vscode/
+.idea/
+
+# Build and coverage output
+build/
+dist/
+coverage/
+
+# Retained native runtime proof
+artifacts/runtime/
+
+# Local project configuration
+omarchy-kanban.local.json
+
+# OS/editor noise
+.DS_Store
+*~

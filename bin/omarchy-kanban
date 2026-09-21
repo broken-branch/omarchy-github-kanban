@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+
+launcher=$(readlink -f -- "$0")
+prefix=$(CDPATH= cd -- "$(dirname -- "$launcher")/.." && pwd)
+if [ -f "$prefix/app/shell.qml" ]; then
+    app_dir=$prefix/app
+else
+    app_dir=$prefix/share/omarchy-kanban/app
+fi
+[ -f "$app_dir/shell.qml" ] || {
+    printf '%s\n' 'omarchy-kanban: app/shell.qml is missing' >&2
+    exit 1
+}
+
+# Keep the lock in this launcher. Contenders retry IPC while the winner starts;
+# kernel lock cleanup also covers startup failure and normal window close.
+: "${XDG_RUNTIME_DIR:?omarchy-kanban requires XDG_RUNTIME_DIR}"
+app_key=$(printf '%s' "$app_dir" | cksum | cut -d ' ' -f 1)
+exec 9>"$XDG_RUNTIME_DIR/omarchy-kanban-$app_key.lock"
+attempt=0
+while [ "$attempt" -lt 50 ]; do
+    if qs ipc -p "$app_dir" call -- window openNextProject >/dev/null 2>&1; then
+        exit 0
+    fi
+    if flock -n 9; then
+        # An instance may have become ready between the IPC call and lock.
+        if qs ipc -p "$app_dir" call -- window openNextProject >/dev/null 2>&1; then
+            exit 0
+        fi
+        qs -p "$app_dir" -n 9>&- &
+        qs_pid=$!
+        trap 'kill -TERM "$qs_pid" 2>/dev/null || :' TERM
+        trap 'kill -INT "$qs_pid" 2>/dev/null || :' INT
+        set +e
+        wait "$qs_pid"
+        status=$?
+        set -e
+        trap - TERM INT
+        exit "$status"
+    fi
+    attempt=$((attempt + 1))
+    sleep 0.1
+done
+printf '%s\n' 'omarchy-kanban: running instance did not answer within 5 seconds' >&2
+exit 1

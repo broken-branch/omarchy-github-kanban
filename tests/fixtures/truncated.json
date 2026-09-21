@@ -1,0 +1,5 @@
+{
+  "issue list open": {"generate": 1000},
+  "pr list open": {"generate": 1000},
+  "pr list merged": {"generate": 30}
+}

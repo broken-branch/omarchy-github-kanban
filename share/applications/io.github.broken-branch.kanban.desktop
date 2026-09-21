@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kanban for GitHub
+GenericName=Issues and pull requests board
+Comment=Open your GitHub issues and pull requests as project boards.
+Keywords=github;issues;pull requests;kanban;board;
+Exec=omarchy-kanban
+Icon=io.github.broken-branch.kanban
+Terminal=false
+Categories=Development;
+StartupNotify=false

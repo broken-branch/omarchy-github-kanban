@@ -1,0 +1,6 @@
+module qs.Ui
+Button 1.0 Button.qml
+TextField 1.0 TextField.qml
+SearchableDropdown 1.0 SearchableDropdown.qml
+KeyCatcher 1.0 KeyCatcher.qml
+SupportingText 1.0 SupportingText.qml

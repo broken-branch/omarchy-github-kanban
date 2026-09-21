@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Run the plugin under the real shell modules, offscreen, with fixture data."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+IPC_TIMEOUT = 10
+STATE_WAIT_TIMEOUT = 30
+
+import sys
+sys.path.insert(0, str(ROOT / "tests/harness"))
+from probe_support import isolated_env, replace_once, scrubbed
+
+
+with tempfile.TemporaryDirectory(prefix="kanban-plugin-") as temporary:
+    tree = Path(temporary)
+    env = isolated_env(tree, ("DISPLAY", "WAYLAND_DISPLAY"))
+    env.update(QT_QPA_PLATFORM="offscreen", QS_DISABLE_CRASH_HANDLER="1",
+               QS_DISABLE_FILE_WATCHER="1")
+    for name in ("TRACE", "CONFIG_CALLS", "WINDOWS", "THREE", "PENDING"):
+        env["KANBAN_PROBE_" + name] = str(tree / name)
+    (tree / "CONFIG_CALLS").write_text("1")
+    remembered = '["fixture/one", "fixture/two"]'
+    (tree / "WINDOWS").write_text(remembered)
+    # Copies permit fixture backend injection without touching the checkout.
+    checkout = tree / "checkout"
+    checkout.mkdir()
+    shutil.copytree(ROOT / "app", checkout / "app")
+    windows = checkout / "app/Windows.qml"
+    windows.write_text(replace_once(
+        windows.read_text(), "id: root", "id: root\n    readonly property var probeWindow: windows.length ? windows[0].appWindow : null"))
+    controller = checkout / "app/Controller.qml"
+    controller.write_text(replace_once(
+        controller.read_text(), "id: root", "id: root\n    property alias probeRefreshRunning: refreshTimer.running"))
+    backend = (ROOT / "tests/fixtures/fake_backend.py").read_text()
+    backend = replace_once(backend, '"lane": "ready"', '"lane": "review"')
+    backend = replace_once(
+        backend, '"ready": len(items), "working": 0, "review": 0',
+        '"ready": 0, "working": 0, "review": len(items)')
+    backend = replace_once(backend, '    time.sleep(1)\n    snapshots =',
+        '    time.sleep(0.1)\n    if state_path("PENDING").exists() and repo == TWO:\n'
+        '        reply(command, code="access_pending", message="Fixture access pending")\n'
+        '        sys.exit(0)\n    snapshots =')
+    backend = replace_once(backend, 'command = sys.argv[1]',
+        'import fcntl\n'
+        'lock = open(state_path("TRACE").with_suffix(".lock"), "w")\n'
+        'try:\n    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n'
+        'except BlockingIOError:\n'
+        '    state_path("TRACE").with_suffix(".overlap").touch()\n'
+        '    sys.exit(1)\n'
+        'command = sys.argv[1]')
+    (checkout / "backend.py").write_text(backend)
+    service_qml = replace_once(
+        (ROOT / "Service.qml").read_text(), "id: root",
+        "id: root\n    property alias probePolling: poll.running\n    property alias probePollingInterval: poll.interval")
+    service_qml = replace_once(
+        service_qml, "    Timer {\n        interval:",
+        "    Timer {\n        id: poll\n        interval:")
+    (checkout / "Service.qml").write_text(service_qml)
+    widget = replace_once(
+        (ROOT / "BarWidget.qml").read_text(), "id: root",
+        "id: root\n    property alias probeList: list")
+    widget = replace_once(widget, "ShellUi.KeyboardPanel {", "OffscreenKeyboardPanel {")
+    widget = replace_once(widget, "id: rowText", 'id: rowText; objectName: "projectRow"')
+    widget = replace_once(widget, "id: selectionMarker", 'id: selectionMarker; objectName: "selectionMarker"')
+    shutil.copy2(ROOT / "tests/harness/OffscreenKeyboardPanel.qml", checkout / "OffscreenKeyboardPanel.qml")
+    (checkout / "BarWidget.qml").write_text(widget)
+    host = tree / "host"
+    host.mkdir()
+    for module in ("Ui", "Commons"):
+        (host / module).symlink_to(Path("/usr/share/omarchy/shell") / module)
+    (host / "plugin").symlink_to(checkout)
+    (host / "shell.qml").write_text('''
+import QtQuick
+import QtQuick.Window
+import QtTest
+import Quickshell
+import Quickshell.Io
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+    Plugin.Service { id: service }
+    QtObject {
+        id: shell
+        function serviceFor(id) { return service; }
+    }
+    QtObject {
+        id: bar
+        property string position: "top"
+        property string fontFamily: "monospace"
+        property color urgent: palette.highlight
+        property bool foregroundAnimationEnabled: false
+        property var clickTargets: []
+        function showTooltip(target, text) {}
+        function hideTooltip(target) {}
+        function registerClickTarget(target) { clickTargets = clickTargets.concat([target]); }
+        function unregisterClickTarget(target) { clickTargets = clickTargets.filter(item => item !== target); }
+        property var activePopout: null
+        function requestPopout(owner) { activePopout = owner; }
+        function releasePopout(owner) { activePopout = null; }
+        property bool vertical: false
+        property int barSize: 32
+        property color barForeground: palette.windowText
+    }
+    SystemPalette {
+        id: palette
+    }
+    FloatingWindow {
+        visible: true
+        implicitWidth: 64
+        implicitHeight: 64
+        Plugin.BarWidget {
+            id: widget
+            bar: bar
+            shell: shell
+            settings: ({refreshIntervalSec: 120, badgeLane: "Review"})
+        }
+    }
+    TestCase {
+        id: input
+        when: false
+    }
+    IpcHandler {
+        target: "probe"
+        function state(): string {
+            return JSON.stringify(service.windows.map(entry => ({
+                        repo: entry.appController.activeRepo,
+                        title: entry.appWindow.title,
+                        visible: entry.appWindow.visible,
+                        cards: entry.appController.currentSnapshot.items.length,
+                        refreshing: entry.appController.probeRefreshRunning
+                    })));
+        }
+        function close(): void {
+            service.probeWindow.contentItem.Window.window.close();
+        }
+        function hide(): void {
+            service.findWindow("fixture/two").appWindow.visible = false;
+        }
+        function click(): void {
+            input.mouseClick(widget);
+        }
+        function summary(): string {
+            var selectedRow = widget.probeList.itemAtIndex(widget.probeList.currentIndex);
+            var selectedMarker = selectedRow ? input.findChild(selectedRow, "selectionMarker") : null;
+            return JSON.stringify({counts: service.counts, badge: widget.badgeText,
+                interval: service.probePollingInterval, polling: service.probePolling, opened: widget.opened,
+                selectedIndex: widget.probeList.currentIndex,
+                selectedMarker: selectedMarker ? selectedMarker.visible && selectedMarker.width > 0 : false,
+                rows: widget.probeList.count,
+                labels: Array.from({length: Math.min(widget.probeList.count, 3)}, (_, i) => {
+                    var item = input.findChild(widget.probeList.itemAtIndex(i), "projectRow");
+                    return item ? item.text : "";
+                })});
+        }
+        function forwarded(): void { bar.clickTargets[0].triggerPress(Qt.LeftButton); }
+        function first(): void { input.mouseClick(widget.probeList.itemAtIndex(0)); }
+        function second(): void {
+            widget.probeList.forceActiveFocus();
+            input.keyClick(Qt.Key_Down);
+            input.keyClick(Qt.Key_Return);
+        }
+        function dismiss(): void {
+            widget.probeList.forceActiveFocus();
+            input.keyClick(Qt.Key_Escape);
+        }
+        function lane(value: string): void { widget.settings = {refreshIntervalSec: 600, badgeLane: value}; }
+        function settings(): void { widget.settings = {refreshIntervalSec: 600, badgeLane: "Review"}; }
+        function refresh(): void { input.mouseClick(widget, undefined, undefined, Qt.MiddleButton); }
+        function invalidate(owner: string): void { service.invalidateCredentials(owner); }
+        function add(): void { widget.activate(service.projects.length); }
+        function setup(): bool { return service.windows.some(entry => entry.appController.contentMode === "setup"); }
+        function vertical(): bool {
+            bar.vertical = true;
+            return widget.width === bar.barSize && widget.height > 0;
+        }
+    }
+}
+''')
+
+    def ipc(target, method, *args, check=True):
+        return subprocess.run(["qs", "ipc", "-p", str(host), "call", "--", target, method, *args],
+                              env=env, capture_output=True, text=True, timeout=IPC_TIMEOUT, check=check)
+
+    def wait_for(predicate, method="state"):
+        deadline = time.monotonic() + STATE_WAIT_TIMEOUT
+        last_state = None
+        while time.monotonic() < deadline:
+            assert child.poll() is None, "plugin host exited"
+            result = ipc("probe", method, check=False)
+            if result.returncode == 0:
+                value = json.loads(result.stdout)
+                last_state = value
+                if predicate(value):
+                    return value
+            time.sleep(0.05)
+        raise AssertionError(f"plugin state did not arrive; last state: {last_state}")
+
+    with tempfile.TemporaryFile(mode="w+") as log:
+        child = subprocess.Popen(["qs", "-p", str(host), "-n"], env=env, stdout=log, stderr=log)
+        try:
+            assert wait_for(lambda value: True) == [], "opened a window at startup"
+            summary = wait_for(lambda value: value["badge"] == "4", "summary")
+            assert summary["counts"] == {
+                "fixture/one": {"ready": 0, "working": 0, "review": 1, "blocked": 0, "merged": 0},
+                "fixture/two": {"ready": 0, "working": 0, "review": 3, "blocked": 0, "merged": 0}}
+            assert summary["interval"] == 120000
+            ipc("probe", "settings")
+            assert json.loads(ipc("probe", "summary").stdout)["interval"] == 600000
+            ipc("io.github.broken-branch.kanban", "open")
+            summary = wait_for(lambda value: value["opened"] and value["rows"] == 3, "summary")
+            assert summary["selectedIndex"] == 0 and summary["selectedMarker"]
+            assert summary["labels"] == [
+                "fixture/one\nReady 0 · Working 0 · Review 1 · Blocked 0 · Merged 0",
+                "fixture/two\nReady 0 · Working 0 · Review 3 · Blocked 0 · Merged 0",
+                "Add a project…"]
+            ipc("probe", "forwarded")
+            wait_for(lambda value: not value["opened"], "summary")
+            ipc("probe", "forwarded")
+            wait_for(lambda value: value["opened"], "summary")
+            ipc("probe", "second")
+            two = wait_for(lambda value: len(value) == 1 and value[0]["repo"] == "fixture/two" and value[0]["cards"] == 3)
+            assert two[0]["title"] == "Kanban — fixture/two" and two[0]["refreshing"]
+            ipc("probe", "close")
+            wait_for(lambda value: value == [])
+            assert child.poll() is None, "last window quit the shell"
+            ipc("io.github.broken-branch.kanban", "openProject", "fixture/two")
+            wait_for(lambda value: len(value) == 1 and value[0]["cards"] == 3)
+            ipc("probe", "hide")
+            ipc("io.github.broken-branch.kanban", "openProject", "fixture/two")
+            wait_for(lambda value: len(value) == 1 and value[0]["visible"])
+            ipc("io.github.broken-branch.kanban", "open")
+            ipc("probe", "first")
+            wait_for(lambda value: len(value) == 2 and value[1]["cards"] == 1)
+            ipc("probe", "click")
+            wait_for(lambda value: value["opened"], "summary")
+            ipc("probe", "dismiss")
+            wait_for(lambda value: not value["opened"], "summary")
+            (tree / "THREE").touch()
+            (tree / "PENDING").touch()
+            ipc("probe", "refresh")
+            summary = wait_for(lambda value: value["badge"] == "?" and "fixture/two" not in value["counts"], "summary")
+            assert summary["labels"][1] == "fixture/two — unavailable"
+            (tree / "THREE").unlink()
+            (tree / "PENDING").unlink()
+            ipc("probe", "refresh")
+            wait_for(lambda value: value["badge"] == "4", "summary")
+            (tree / "THREE").touch()
+            ipc("probe", "refresh")
+            wait_for(lambda value: value["badge"] == "5" and "alternate/three" in value["counts"], "summary")
+            ipc("probe", "invalidate", "fixture")
+            summary = wait_for(lambda value: set(value["counts"]) == {"alternate/three"}, "summary")
+            assert summary["counts"]["alternate/three"]["review"] == 1
+            (tree / "THREE").unlink()
+            ipc("probe", "refresh")
+            wait_for(lambda value: value["badge"] == "4", "summary")
+            ipc("probe", "lane", "Blocked")
+            wait_for(lambda value: value["badge"] == "", "summary")
+            ipc("probe", "lane", "None")
+            wait_for(lambda value: value["badge"] == "" and not value["polling"], "summary")
+            ipc("probe", "add")
+            wait_for(lambda value: len(value) == 3)
+            wait_for(lambda value: value, "setup")
+            assert ipc("probe", "vertical").stdout.strip() == "true"
+            ipc("io.github.broken-branch.kanban", "closeAll")
+            wait_for(lambda value: value == [])
+            assert child.poll() is None
+            assert (tree / "WINDOWS").read_text() == remembered
+            calls = [json.loads(line)[0] for line in (tree / "TRACE").read_text().splitlines()]
+            assert "windows-set" not in calls
+            assert not (tree / "TRACE.overlap").exists(), "plugin backend processes overlapped"
+            print("plugin-probe: all-project counts, owner-scoped invalidation, selected-row marker, complete badge, pending access, popup keyboard, live settings, shared backend boards, setup, closeAll and remembered-list isolation passed")
+        except Exception:
+            print(scrubbed(log, ROOT, tree))
+            raise
+        finally:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Exercise a staged install through the real installed launcher."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PREFIX = Path("usr/local")
+
+
+def run(*args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, check=True, text=True, **kwargs)
+
+
+with tempfile.TemporaryDirectory(prefix="kanban-install-") as temporary:
+    stage = Path(temporary) / "stage"
+    stage.mkdir()
+
+    installed = stage / PREFIX
+    expected = {
+        installed / "bin/omarchy-kanban": ROOT / "bin/omarchy-kanban",
+        installed / "share/omarchy-kanban/backend.py": ROOT / "backend.py",
+        installed / "share/omarchy-kanban/backend_cards.py": ROOT / "backend_cards.py",
+        installed / "share/omarchy-kanban/backend_config.py": ROOT / "backend_config.py",
+        installed / "share/omarchy-kanban/bin/omarchy-kanban-store-token": ROOT / "bin/omarchy-kanban-store-token",
+        installed / "share/applications/io.github.broken-branch.kanban.desktop": ROOT / "share/applications/io.github.broken-branch.kanban.desktop",
+        installed / "share/icons/hicolor/scalable/apps/io.github.broken-branch.kanban.svg": ROOT / "share/icons/hicolor/scalable/apps/io.github.broken-branch.kanban.svg",
+    }
+    expected.update({
+        installed / "share/omarchy-kanban/app" / source.relative_to(ROOT / "app"): source
+        for source in (ROOT / "app").rglob("*")
+        if source.is_file() and source.suffix != ".pyc" and "__pycache__" not in source.parts
+    })
+    for _ in range(2):
+        run("make", f"DESTDIR={stage}", "install", cwd=ROOT)
+        for target, source in expected.items():
+            assert target.is_file(), f"missing installed file: {target.relative_to(stage)}"
+            assert target.read_bytes() == source.read_bytes(), f"installed content differs: {target.relative_to(stage)}"
+        actual = {path for path in installed.rglob("*") if path.is_file() or path.is_symlink()}
+        assert actual == set(expected), "staged install contains unexpected files"
+
+    fixture = Path(temporary) / "fixture"
+    other_cwd = Path(temporary) / "elsewhere"
+    other_cwd.mkdir()
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith(("GH_", "GITHUB_", "QS_", "QT_", "XDG_"))
+        and key not in ("DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "HOME", "WAYLAND_DISPLAY")
+    }
+    for variable, directory in (
+        ("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"),
+        ("XDG_CACHE_HOME", "cache"), ("XDG_RUNTIME_DIR", "runtime"),
+    ):
+        path = fixture / directory
+        path.mkdir(parents=True, mode=0o700)
+        env[variable] = str(path)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["QS_DISABLE_CRASH_HANDLER"] = "1"
+    env["QS_DISABLE_FILE_WATCHER"] = "1"
+
+    launcher = installed / "bin/omarchy-kanban"
+    app = installed / "share/omarchy-kanban/app"
+    log = tempfile.TemporaryFile(mode="w+")
+    first = subprocess.Popen([str(launcher)], cwd=other_cwd, env=env, stdout=log, stderr=log)
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            shown = subprocess.run(
+                ["qs", "ipc", "-p", str(app), "call", "--", "window", "show"],
+                env=env, capture_output=True, text=True,
+            )
+            if shown.returncode == 0:
+                break
+            if first.poll() is not None:
+                raise AssertionError(f"installed launcher exited early with {first.returncode}")
+            time.sleep(0.05)
+        else:
+            raise AssertionError("installed app did not expose window IPC")
+
+        second = subprocess.run([str(launcher)], cwd=other_cwd, env=env, timeout=8)
+        assert second.returncode == 0, "second launch failed"
+        assert first.poll() is None, "second launch replaced the running app"
+        run("qs", "ipc", "-p", str(app), "call", "--", "window", "quit", env=env, timeout=5)
+        assert first.wait(timeout=5) == 0, "installed app did not quit cleanly"
+    except BaseException:
+        log.seek(0)
+        print(log.read().replace(str(stage), "<stage>").replace(str(fixture), "<fixture>"), file=os.sys.stderr)
+        raise
+    finally:
+        if first.poll() is None:
+            first.terminate()
+            try:
+                first.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                first.kill()
+                first.wait()
+        log.close()
+
+    run("make", f"DESTDIR={stage}", "uninstall", cwd=ROOT)
+    leftovers = [path for path in stage.rglob("*") if path.is_file() or path.is_symlink()]
+    assert not leftovers, "staged uninstall left: " + ", ".join(str(path.relative_to(stage)) for path in leftovers)
+    print(f"install-smoke: passed ({len(expected)} files, reinstall, second launch, quit, clean uninstall)")

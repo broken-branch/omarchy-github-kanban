@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$project_root"
+
+for file in \
+  README.md \
+  LICENSE \
+  docs/contract.md \
+  app/shell.qml \
+  Makefile \
+  share/applications/io.github.broken-branch.kanban.desktop
+do
+  [ -f "$file" ] || { printf 'check-portable: missing %s\n' "$file" >&2; exit 1; }
+done
+
+python3 -m py_compile backend.py backend_cards.py backend_config.py
+find tests -type f -name '*.py' -print0 | xargs -0 -r python3 -m py_compile
+python3 -m unittest discover -s tests
+python3 tests/harness/test_theme.py
+node tests/test_board_model.js
+node tests/smoke/test_bridge.js
+
+for file in scripts/check scripts/check-portable; do
+  sh -n "$file"
+done
+
+python3 - <<'PY'
+import json
+from pathlib import Path
+manifest = json.loads(Path("manifest.json").read_text())
+assert manifest["schemaVersion"] == 1
+assert manifest["id"] == "io.github.broken-branch.kanban"
+for field in ("name", "version", "author", "license", "description"):
+    assert isinstance(manifest[field], str) and manifest[field]
+assert manifest["kinds"] == ["service", "bar-widget"]
+assert manifest["keepLoaded"] is True
+assert "service" in manifest["entryPoints"]
+assert "barWidget" in manifest["entryPoints"]
+for entry in manifest["entryPoints"].values():
+    path = Path(entry)
+    assert not path.is_absolute() and ".." not in path.parts and path.is_file()
+widget = manifest["barWidget"]
+for field in ("displayName", "description", "category"):
+    assert isinstance(widget[field], str) and widget[field]
+assert widget["category"] == "Development"
+assert widget["aliases"] == ["kanban", "github", "issues", "pull requests"]
+assert widget["allowMultiple"] is False
+assert widget["defaultSection"] == "right"
+defaults = widget["defaults"]
+schema = widget["schema"]
+schema_keys = [setting["key"] for setting in schema]
+assert len(schema_keys) == len(set(schema_keys))
+assert set(schema_keys) == set(defaults)
+for setting in schema:
+    assert setting["defaultValue"] == defaults[setting["key"]]
+print("check-portable: plugin manifest passed")
+PY
+
+printf '%s\n' 'check-portable: passed'

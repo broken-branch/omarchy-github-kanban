@@ -1,0 +1,77 @@
+{
+  "snapshot": {
+    "repo": "broken-branch/example",
+    "fetchedAt": "2026-09-19T04:00:00Z",
+    "items": [
+      {
+        "id": "broken-branch/example#issue:3",
+        "repo": "broken-branch/example",
+        "kind": "issue",
+        "number": 3,
+        "title": "Older blocked issue",
+        "lane": "blocked",
+        "author": "ada",
+        "labels": [
+          "bug"
+        ],
+        "updatedAt": "2026-09-18T02:00:00Z",
+        "linkedIssues": [],
+        "blockedBy": [
+          {
+            "number": 12,
+            "state": "open",
+            "title": "Ship dependency support"
+          }
+        ],
+        "blockedReason": "blocked by #12"
+      },
+      {
+        "id": "broken-branch/example#pr:9",
+        "repo": "broken-branch/example",
+        "kind": "pr",
+        "number": 9,
+        "title": "New board view",
+        "lane": "review",
+        "author": "grace",
+        "labels": [
+          "ui"
+        ],
+        "updatedAt": "2026-09-19T03:00:00Z",
+        "linkedIssues": [
+          42,
+          87
+        ],
+        "blockedBy": [],
+        "blockedReason": ""
+      },
+      {
+        "id": "broken-branch/example#pr:2",
+        "repo": "broken-branch/example",
+        "kind": "pr",
+        "number": 2,
+        "title": "Earlier review",
+        "lane": "review",
+        "author": "linus",
+        "labels": [],
+        "updatedAt": "2026-09-18T03:00:00Z",
+        "linkedIssues": [],
+        "blockedBy": [],
+        "blockedReason": ""
+      },
+      {
+        "id": "broken-branch/example#issue:1",
+        "repo": "broken-branch/example",
+        "kind": "issue",
+        "number": 1,
+        "title": "Ready to start",
+        "lane": "ready",
+        "author": "margaret",
+        "labels": [],
+        "updatedAt": "2026-09-17T03:00:00Z",
+        "linkedIssues": [],
+        "blockedBy": [],
+        "blockedReason": ""
+      }
+    ]
+  }
+}

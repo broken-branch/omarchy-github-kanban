@@ -1,0 +1,276 @@
+{
+  "issue list open": [
+    {
+      "number": 1,
+      "title": "Unlinked ready issue",
+      "author": {
+        "login": "ada"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T10:00:00Z",
+      "blockedBy": [
+        {
+          "number": 21,
+          "state": "OPEN",
+          "title": "Required API change"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "title": "Linked issue",
+      "author": {
+        "login": "ben"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T11:00:00Z",
+      "blockedBy": []
+    },
+    {
+      "number": 3,
+      "title": "Blocked issue",
+      "author": null,
+      "labels": [
+        {
+          "name": "Status:Blocked"
+        }
+      ],
+      "assignees": [
+        {
+          "login": "cy"
+        }
+      ],
+      "updatedAt": "2026-09-18T12:00:00Z",
+      "blockedBy": []
+    },
+    {
+      "number": 4,
+      "title": "Ready after dependency closed",
+      "author": {
+        "login": "dee"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T12:30:00Z",
+      "blockedBy": [
+        {
+          "number": 22,
+          "state": "CLOSED",
+          "title": "Completed prerequisite"
+        }
+      ]
+    }
+  ],
+  "pr list open": [
+    {
+      "number": 10,
+      "title": "Ready PR",
+      "author": {
+        "login": "ada"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T15:00:00Z",
+      "isDraft": false,
+      "statusCheckRollup": [
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "reviewDecision": "APPROVED",
+      "mergeStateStatus": "CLEAN",
+      "closingIssuesReferences": [
+        {
+          "number": 2,
+          "title": "Linked issue"
+        }
+      ]
+    },
+    {
+      "number": 11,
+      "title": "Draft PR",
+      "author": {
+        "login": "ben"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T14:00:00Z",
+      "isDraft": true,
+      "statusCheckRollup": [],
+      "reviewDecision": "",
+      "mergeStateStatus": "UNKNOWN",
+      "closingIssuesReferences": []
+    },
+    {
+      "number": 12,
+      "title": "Failed PR",
+      "author": null,
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T13:00:00Z",
+      "isDraft": false,
+      "statusCheckRollup": [
+        {
+          "name": "lint",
+          "status": "COMPLETED",
+          "conclusion": "FAILURE"
+        },
+        {
+          "name": "test",
+          "status": "IN_PROGRESS",
+          "conclusion": ""
+        }
+      ],
+      "reviewDecision": "CHANGES_REQUESTED",
+      "mergeStateStatus": "DIRTY",
+      "closingIssuesReferences": []
+    },
+    {
+      "number": 13,
+      "title": "Pending PR",
+      "author": {
+        "login": "cy"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T16:00:00Z",
+      "isDraft": false,
+      "statusCheckRollup": [
+        {
+          "name": "test",
+          "status": "QUEUED",
+          "conclusion": ""
+        }
+      ],
+      "reviewDecision": "APPROVED",
+      "mergeStateStatus": "CLEAN",
+      "closingIssuesReferences": []
+    },
+    {
+      "number": 14,
+      "title": "Unknown check PR",
+      "author": {
+        "login": "dee"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T17:00:00Z",
+      "isDraft": false,
+      "statusCheckRollup": [
+        {
+          "name": "future",
+          "status": "COMPLETED",
+          "conclusion": "NEW_STATE"
+        }
+      ],
+      "reviewDecision": "APPROVED",
+      "mergeStateStatus": "CLEAN",
+      "closingIssuesReferences": []
+    },
+    {
+      "number": 15,
+      "title": "No checks PR",
+      "author": {
+        "login": "eli"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T18:00:00Z",
+      "isDraft": false,
+      "statusCheckRollup": [],
+      "reviewDecision": "",
+      "mergeStateStatus": "CLEAN",
+      "closingIssuesReferences": []
+    },
+    {
+      "number": 16,
+      "title": "Review required PR",
+      "author": {
+        "login": "flo"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-18T19:00:00Z",
+      "isDraft": false,
+      "statusCheckRollup": [
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "reviewDecision": "REVIEW_REQUIRED",
+      "mergeStateStatus": "CLEAN",
+      "closingIssuesReferences": []
+    },
+    {
+      "author": {
+        "login": "dee"
+      },
+      "labels": [],
+      "assignees": [],
+      "isDraft": false,
+      "closingIssuesReferences": [],
+      "number": 17,
+      "title": "Changes requested PR",
+      "updatedAt": "2026-09-18T12:30:00Z",
+      "statusCheckRollup": [
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "reviewDecision": "CHANGES_REQUESTED",
+      "mergeStateStatus": "CLEAN"
+    },
+    {
+      "author": {
+        "login": "dee"
+      },
+      "labels": [],
+      "assignees": [],
+      "isDraft": false,
+      "closingIssuesReferences": [],
+      "number": 18,
+      "title": "Conflicting PR",
+      "updatedAt": "2026-09-18T12:00:00Z",
+      "statusCheckRollup": [
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "reviewDecision": "APPROVED",
+      "mergeStateStatus": "DIRTY"
+    }
+  ],
+  "pr list merged": [
+    {
+      "number": 9,
+      "title": "Merged PR",
+      "author": {
+        "login": "ada"
+      },
+      "labels": [],
+      "assignees": [],
+      "updatedAt": "2026-09-17T12:00:00Z",
+      "isDraft": false,
+      "statusCheckRollup": [
+        {
+          "name": "test",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS"
+        }
+      ],
+      "reviewDecision": "APPROVED",
+      "mergeStateStatus": "UNKNOWN",
+      "closingIssuesReferences": []
+    }
+  ]
+}

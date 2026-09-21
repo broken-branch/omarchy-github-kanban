@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$project_root"
+
+qmllint_bin=$(command -v qmllint || true)
+qmlformat_bin=$(command -v qmlformat || true)
+qmltestrunner_bin=$(command -v qmltestrunner || true)
+[ -n "$qmllint_bin" ] || [ ! -x /usr/lib/qt6/bin/qmllint ] || qmllint_bin=/usr/lib/qt6/bin/qmllint
+[ -n "$qmlformat_bin" ] || [ ! -x /usr/lib/qt6/bin/qmlformat ] || qmlformat_bin=/usr/lib/qt6/bin/qmlformat
+[ -n "$qmltestrunner_bin" ] || [ ! -x /usr/lib/qt6/bin/qmltestrunner ] || qmltestrunner_bin=/usr/lib/qt6/bin/qmltestrunner
+[ -n "$qmllint_bin" ] && [ -n "$qmlformat_bin" ] && [ -n "$qmltestrunner_bin" ] || {
+  printf '%s\n' 'check: Qt QML lint, format, and test tools are required' >&2
+  exit 1
+}
+
+qml_check_dir=$(mktemp -d)
+trap 'rm -rf "$qml_check_dir"' EXIT HUP INT TERM
+mkdir -p "$qml_check_dir/qs"
+ln -s "$project_root/app/Ui" "$qml_check_dir/qs/Ui"
+ln -s "$project_root/app/Commons" "$qml_check_dir/qs/Commons"
+
+find app tests -type f -name '*.qml' -print | while IFS= read -r qml_file; do
+  "$qmllint_bin" -I "$qml_check_dir" "$qml_file"
+  "$qmlformat_bin" "$qml_file" >"$qml_check_dir/formatted.qml"
+  cmp -s "$qml_file" "$qml_check_dir/formatted.qml" || {
+    printf 'check: %s is not qmlformat-formatted\n' "$qml_file" >&2
+    exit 1
+  }
+done
+
+QT_QPA_PLATFORM=offscreen "$qmltestrunner_bin" -input tests/qml -import "$qml_check_dir"
+mkdir "$qml_check_dir/live"
+python3 tests/harness/theme_probe.py "$qml_check_dir/live"
+scripts/app-probe --layout
+scripts/app-probe --board
+scripts/app-probe
+scripts/install-smoke
+omarchy plugin validate .
+scripts/plugin-probe
+
+printf '%s\n' 'check: native checks passed'

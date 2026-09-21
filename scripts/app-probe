@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Foreground, fixture-only lifecycle proof; --desktop also reads Hyprland clients."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+IPC_TIMEOUT = 10
+STATE_WAIT_TIMEOUT = 30
+
+sys.path.insert(0, str(ROOT / "tests/harness"))
+from probe_support import isolated_env, replace_once, scrubbed
+
+
+if sys.argv[1:] in (["--layout"], ["--board"]):
+    from layout_probe import run_board, run_layout
+    (run_board if sys.argv[1:] == ["--board"] else run_layout)()
+    raise SystemExit(0)
+DESKTOP = sys.argv[1:] == ["--desktop"]
+if sys.argv[1:] not in ([], ["--desktop"]):
+    raise SystemExit("usage: scripts/app-probe [--desktop|--layout|--board]")
+
+
+def emit(event, **values):
+    print(json.dumps({"event": event, **values}), flush=True)
+
+
+with tempfile.TemporaryDirectory(prefix="kanban-probe-") as temporary:
+    tree = Path(temporary)
+    env = isolated_env(tree)
+    trace_path = tree / "trace.jsonl"
+    child_path = tree / "backend-child"
+    env["KANBAN_PROBE_TRACE"] = str(trace_path)
+    env["KANBAN_PROBE_CHILD"] = str(child_path)
+    env["KANBAN_PROBE_CONFIG_CALLS"] = str(tree / "config-calls")
+    env["KANBAN_PROBE_WINDOWS"] = str(tree / "windows.json")
+    env["KANBAN_PROBE_WINDOWS_DELAY"] = str(tree / "windows-delay")
+    env["KANBAN_PROBE_WINDOWS_FAIL"] = str(tree / "windows-fail")
+    env["KANBAN_PROBE_THREE"] = str(tree / "third-repository")
+    env["QT_QPA_PLATFORM"] = "wayland" if DESKTOP else "offscreen"
+    env["QS_DISABLE_CRASH_HANDLER"] = "1"
+    env["QS_DISABLE_FILE_WATCHER"] = "1"
+    if DESKTOP:
+        display = os.environ.get("WAYLAND_DISPLAY", "wayland-1")
+        env["WAYLAND_DISPLAY"] = str(Path(os.environ["XDG_RUNTIME_DIR"]) / display)
+    else:
+        env.pop("WAYLAND_DISPLAY", None)
+        env.pop("DISPLAY", None)
+    app = tree / "app"
+    shutil.copytree(ROOT / "app", app)
+    windows = app / "Windows.qml"
+    windows.write_text(replace_once(
+        windows.read_text(), "id: root", "id: root\n    readonly property var probeWindow: windows.length ? windows[0].appWindow : null"))
+    controller = app / "Controller.qml"
+    controller.write_text(replace_once(
+        controller.read_text(), "id: root", "id: root\n    property alias probeRefreshRunning: refreshTimer.running"))
+    request_queue = app / "RequestQueue.qml"
+    request_queue.write_text(replace_once(
+        request_queue.read_text(), "id: root", "id: root\n    property alias probeBackendRunning: backend.running\n    property alias probeBackendPath: root.backendPath"))
+    (tree / "bin").mkdir()
+    shutil.copy2(ROOT / "bin/omarchy-kanban", tree / "bin/omarchy-kanban")
+    (tree / "launch-kanban").symlink_to(tree / "bin/omarchy-kanban")
+    shutil.copy2(ROOT / "app/shell.qml", app / "Main.qml")
+    shutil.copy2(ROOT / "tests/fixtures/fake_backend.py", tree / "backend.py")
+    header = app / "views/Header.qml"
+    header_source = replace_once(header.read_text(), "id: root", """id: root
+    property alias probeNewWindowButton: newWindowButton
+    property alias probePicker: repositoryPicker""")
+    header_source = replace_once(
+        header_source, 'text: "Open in new window"',
+        'id: newWindowButton\n                    text: "Open in new window"')
+    header.write_text(header_source)
+    picker = app / "Ui/SearchableDropdown.qml"
+    picker.write_text(replace_once(
+        picker.read_text(), "id: root", "id: root\n    property alias probeResults: results"))
+    from merged_probe import run as prove_merged_header
+    from probe_shell import QML
+    (app / "shell.qml").write_text(QML)
+    children = []
+    log = tempfile.TemporaryFile(mode="w+")
+
+    def launch():
+        child = subprocess.Popen([str(tree / "launch-kanban")], cwd="/",
+                                 env=env, stdout=log, stderr=log)
+        children.append(child)
+        return child
+
+    def ipc(target, method, *args, check=True):
+        return subprocess.run(["qs", "ipc", "-p", str(app), "call", "--", target, method, *args],
+                              env=env, capture_output=True, text=True, timeout=IPC_TIMEOUT,
+                              check=check)
+
+    def state():
+        return json.loads(ipc("probe", "state").stdout)
+
+    def wait_state(name, predicate):
+        deadline = time.monotonic() + STATE_WAIT_TIMEOUT
+        last_state = None
+        while time.monotonic() < deadline:
+            reply = ipc("probe", "state", check=False)
+            if reply.returncode == 0:
+                value = json.loads(reply.stdout)
+                last_state = value
+                if predicate(value):
+                    return value
+            time.sleep(0.05)
+        raise AssertionError(f"timed out waiting for {name}; last state: {last_state}")
+
+    def wait_boards(name, predicate):
+        deadline = time.monotonic() + STATE_WAIT_TIMEOUT
+        last_boards = None
+        while time.monotonic() < deadline:
+            reply = ipc("probe", "windows", check=False)
+            if reply.returncode == 0:
+                last_boards = json.loads(reply.stdout)
+                if predicate(last_boards):
+                    return last_boards
+            time.sleep(0.05)
+        raise AssertionError(f"timed out waiting for {name}; last boards: {last_boards}")
+
+    def trace_contains(command, argument):
+        if not trace_path.exists():
+            return False
+        return any(json.loads(line) == [command, argument]
+                   for line in trace_path.read_text(encoding="utf-8").splitlines())
+
+    def wait_trace(command, argument):
+        deadline = time.monotonic() + STATE_WAIT_TIMEOUT
+        while time.monotonic() < deadline:
+            if trace_contains(command, argument):
+                return
+            time.sleep(0.05)
+        raise AssertionError(f"missing fixture request {command} {argument}")
+
+    def child_pid():
+        deadline = time.monotonic() + STATE_WAIT_TIMEOUT
+        while time.monotonic() < deadline:
+            if child_path.exists():
+                return int(child_path.read_text(encoding="utf-8"))
+            time.sleep(0.05)
+        raise AssertionError("fixture backend child did not start")
+
+    def assert_child_exited(pid):
+        deadline = time.monotonic() + STATE_WAIT_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        raise AssertionError("fixture backend child is still running")
+
+    def record_state(event, value):
+        assert Path(value.pop("backend")).resolve() == (tree / "backend.py").resolve()
+        assert value["title"] == "Kanban — " + value["activeRepo"] and value["visible"]
+        assert value.pop("mode") == "board" and value.pop("cards") >= 1
+        assert (value["minimumWidth"], value["minimumHeight"]) == (620, 440)
+        if not DESKTOP:
+            assert (value["width"], value["height"]) == (1120, 720)
+        emit(event, **value, backend="../backend.py")
+
+    def clients():
+        reply = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+                               text=True, check=True, timeout=IPC_TIMEOUT)
+        return [c for c in json.loads(reply.stdout)
+                if c["pid"] in [p.pid for p in children] and c["title"].startswith("Kanban — ")]
+
+    try:
+        first = launch()
+        failed_config = wait_state("fixture config error", lambda value: value["mode"] == "error")
+        assert "config_invalid" in failed_config["configError"]
+        emit("config-error", visible=failed_config["visible"], error="config_invalid")
+        ipc("probe", "retryConfig")
+        wait_state("first repository snapshot", lambda value: value["activeRepo"] == "fixture/one" and value["backendRunning"])
+        wait_trace("snapshot", ["--repo", "fixture/one"])
+        wait_state("initial snapshot", lambda value: value["cards"] == 1 and not value["backendRunning"])
+        prove_merged_header(ROOT, ipc, wait_trace, wait_state, emit)
+        for action in ("token", "login"):
+            ipc("probe", "credentialRace", action)
+            cleared = wait_state("invalidated read completion", lambda value: not value["activeCommand"] and value["queued"] == 0)
+            assert cleared["cards"] == 0 and cleared["cacheCount"] == 0, cleared
+            assert not trace_contains("snapshot", ["--repo", "fixture/queued"]), "invalidated queued read ran"
+            emit("credential-generation-rejects-old-snapshot", action=action, cards=0, cached=0)
+        ipc("probe", "retryConfig")
+        wait_state("repository refresh in flight", lambda value: value["activeCommand"] == "snapshot")
+        ipc("probe", "switchToTwo")
+        ipc("probe", "refresh")
+        wait_trace("snapshot", ["--repo", "fixture/two"])
+        between_snapshots = state()
+        assert between_snapshots["activeRepo"] == "fixture/two", between_snapshots
+        assert between_snapshots["snapshotRepo"] != "fixture/one", between_snapshots
+        switched = wait_state("second repository board", lambda value: value["activeRepo"] == "fixture/two" and value["snapshotRepo"] == "fixture/two" and value["cards"] == 3)
+        time.sleep(1.1)
+        assert state()["activeRepo"] == "fixture/two" and state()["snapshotRepo"] == "fixture/two"
+        emit("repository-switch-rejects-old-snapshot", active=switched["activeRepo"], snapshot=switched["snapshotRepo"])
+        ipc("probe", "detailA")
+        wait_trace("detail", ["--repo", "fixture/two", "--kind", "issue", "--number", "1"])
+        ipc("probe", "detailB")
+        wait_trace("detail", ["--repo", "fixture/two", "--kind", "issue", "--number", "2"])
+        between_details = state()
+        assert between_details["detailCardId"] == "fixture/two#issue:2", between_details
+        assert between_details["detailItemId"] != "fixture/two#issue:1", between_details
+        detail_b = wait_state("detail B", lambda value: value["detailCardId"] == "fixture/two#issue:2" and value["detailItemId"] == "fixture/two#issue:2" and not value["backendRunning"])
+        assert detail_b["detailError"] == ""
+        emit("detail-rejects-delayed-a", detail=detail_b["detailItemId"])
+        child_path.unlink(missing_ok=True)
+        ipc("probe", "timeoutDetail")
+        timeout_pid = child_pid()
+        timed_out = wait_state("request timeout", lambda value: "backend_error" in value["detailError"] and not value["backendRunning"])
+        assert_child_exited(timeout_pid)
+        emit("request-timeout", error="backend_error", detail=timed_out["detailCardId"])
+        record_state("launch-from-root", switched)
+        child_path.unlink(missing_ok=True)
+        ipc("probe", "timeoutDetail")
+        close_pid = child_pid()
+        assert state()["refreshRunning"]
+        ipc("probe", "close")
+        assert first.wait(timeout=5) == 0
+        assert_child_exited(close_pid)
+        emit("window-close", exit_code=0, refresh_stopped=True, backend_child_exited=True)
+        pair = [launch(), launch()]
+        relaunch = wait_state("simultaneous relaunch", lambda value: value["mode"] == "board" and value["cards"] >= 1)
+        record_state("simultaneous-relaunch", relaunch)
+        deadline = time.monotonic() + STATE_WAIT_TIMEOUT
+        while all(p.poll() is None for p in pair) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert sorted(p.poll() is None for p in pair) == [False, True]
+        assert next(p for p in pair if p.poll() is not None).returncode == 0
+        if DESKTOP:
+            assert 1 <= len(clients()) <= 2
+        emit("simultaneous-launch", running_instances=1, contender_exit_code=0)
+        # Quit preserves the saved list; let the launch's queued write finish first.
+        wait_state("simultaneous launch saved windows", lambda value:
+                   not value["activeCommand"] and value["queued"] == 0
+                   and json.loads(Path(env["KANBAN_PROBE_WINDOWS"]).read_text()) == ["fixture/one", "fixture/two"])
+        ipc("window", "quit")
+        for child in pair:
+            assert child.wait(timeout=5) == 0
+        emit("ipc-quit", exit_code=0)
+        multi = launch()
+        wait_state("restored first board", lambda value: value["snapshotRepo"] == "fixture/one" and value["cards"] == 1)
+        boards = wait_boards("two restored boards", lambda value:
+                             len(value) == 2 and all(board["cards"] for board in value))
+        assert [board["repo"] for board in boards] == ["fixture/one", "fixture/two"], boards
+        ipc("probe", "closeTwo")
+        boards = wait_boards("one board after close", lambda value: len(value) == 1)
+        assert [board["repo"] for board in boards] == ["fixture/one"], boards
+        ipc("window", "quit")
+        assert multi.wait(timeout=5) == 0
+        multi = launch()
+        wait_state("single restored board", lambda value: value["snapshotRepo"] == "fixture/one" and value["cards"] == 1)
+        time.sleep(0.2)
+        boards = json.loads(ipc("probe", "windows").stdout)
+        assert [board["repo"] for board in boards] == ["fixture/one"], boards
+        emit("quit-restores-open-windows", first_relaunch=["fixture/one", "fixture/two"],
+             second_relaunch=["fixture/one"])
+        second = launch()
+        assert second.wait(timeout=8) == 0
+        boards = wait_boards("next project board", lambda value:
+                             len(value) == 2 and all(board["cards"] for board in value))
+        assert [board["repo"] for board in boards] == ["fixture/one", "fixture/two"], boards
+        assert [len(board["cards"]) for board in boards] == [1, 3], boards
+        for board in boards:
+            assert board["title"] == "Kanban — " + board["repo"]
+            assert board["snapshot"] == board["repo"]
+            assert all(card.startswith(board["repo"] + "#") for card in board["cards"])
+            assert board["refreshing"] and board["visible"]
+        assert multi.poll() is None
+        emit("second-launch-opens-next-project", projects=[board["repo"] for board in boards],
+             both_live=True)
+        ipc("probe", "hide")
+        assert not state()["visible"]
+        third = launch()
+        assert third.wait(timeout=8) == 0
+        boards = json.loads(ipc("probe", "windows").stdout)
+        assert len(boards) == 2 and all(board["visible"] and board["refreshing"] for board in boards), boards
+        emit("third-launch-shows-last-used", project="fixture/one", windows=2)
+        if DESKTOP:
+            matches = clients()
+            assert len(matches) == 2
+            assert all(client["class"] == "io.github.broken-branch.kanban" for client in matches)
+            emit("hyprctl clients -j", window_class="io.github.broken-branch.kanban", count=2)
+        ipc("probe", "closeTwo")
+        ipc("probe", "clickNewWindow")
+        wait_state("new-window picker", lambda value: value["pickerReady"])
+        ipc("probe", "chooseTwo")
+        boards = wait_boards("picked second board", lambda value:
+                             len(value) == 2 and all(board["cards"] for board in value))
+        assert len(boards) == 2 and [len(board["cards"]) for board in boards] == [1, 3], boards
+        ipc("probe", "hideTwo")
+        hidden = json.loads(ipc("probe", "windows").stdout)
+        assert hidden[0]["refreshing"] and not hidden[1]["refreshing"], hidden
+        ipc("probe", "clickNewWindow")
+        wait_state("already-open project picker", lambda value: value["pickerReady"])
+        ipc("probe", "chooseTwo")
+        boards = json.loads(ipc("probe", "windows").stdout)
+        assert len(boards) == 2 and boards[0]["repo"] == "fixture/one" and boards[1]["visible"], boards
+        ipc("probe", "hideTwo")
+        contender = launch()
+        assert contender.wait(timeout=8) == 0
+        boards = json.loads(ipc("probe", "windows").stdout)
+        assert len(boards) == 2 and boards[1]["visible"], boards
+        Path(env["KANBAN_PROBE_THREE"]).touch()
+        ipc("probe", "openThree")
+        def three_boards_saved(value):
+            saved = json.loads(Path(env["KANBAN_PROBE_WINDOWS"]).read_text(encoding="utf-8"))
+            return len(value) == 3 and all(board["cards"] for board in value) and len(saved) == 3
+        boards = wait_boards("three saved boards", three_boards_saved)
+        assert [board["repo"] for board in boards] == ["fixture/one", "fixture/two", "alternate/three"], boards
+        Path(env["KANBAN_PROBE_WINDOWS_DELAY"]).touch()
+        ipc("probe", "closeTwo")
+        ipc("probe", "close")
+        boards = wait_boards("overlapping closes", lambda value:
+                             [board["repo"] for board in value] == ["alternate/three"])
+        assert [board["repo"] for board in boards] == ["alternate/three"], boards
+        assert multi.poll() is None and boards[0]["refreshing"]
+        Path(env["KANBAN_PROBE_WINDOWS_DELAY"]).unlink()
+        ipc("window", "quit")
+        assert multi.wait(timeout=5) == 0
+        overlap = launch()
+        wait_state("overlapping close restore", lambda value: value["snapshotRepo"] == "alternate/three" and value["cards"] == 1)
+        boards = json.loads(ipc("probe", "windows").stdout)
+        assert [board["repo"] for board in boards] == ["alternate/three"], boards
+        ipc("window", "quit")
+        assert overlap.wait(timeout=5) == 0
+        emit("overlapping-window-closes", closed=["fixture/one", "fixture/two"], restored=["alternate/three"])
+        failing_close = launch()
+        wait_state("write failure board", lambda value: value["snapshotRepo"] == "alternate/three" and value["cards"] == 1)
+        remembered = Path(env["KANBAN_PROBE_WINDOWS"]).read_text(encoding="utf-8")
+        Path(env["KANBAN_PROBE_WINDOWS_FAIL"]).touch()
+        ipc("probe", "close")
+        assert failing_close.wait(timeout=5) == 0
+        assert Path(env["KANBAN_PROBE_WINDOWS"]).read_text(encoding="utf-8") == remembered
+        emit("failed-last-window-write", exit_code=0, remembered_unchanged=True)
+    except Exception:
+        print(scrubbed(log, ROOT, tree), file=sys.stderr)
+        raise
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.terminate()
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        log.close()

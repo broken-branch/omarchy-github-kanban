@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Print and validate lane colors for installed and built-in palettes."""
+import importlib.util
+import json
+from pathlib import Path
+import tomllib
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("kanban_theme", ROOT / "app/Commons/theme.py")
+theme = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(theme)
+
+
+def check(name, colors):
+    palette = theme.palette_from(colors)
+    lanes, sources = theme.resolve_lanes(palette, colors.keys(), palette["accent"])
+    values = [value.lower() for value in lanes.values()]
+    assert len(values) == len(set(values)), f"{name}: lane colors are not distinct"
+    assert palette["background"].lower() not in values, f"{name}: lane color equals background"
+    print(json.dumps({"theme": name, "lanes": lanes, "sources": sources}, sort_keys=True))
+
+
+installed = sorted(Path("/usr/share/omarchy/themes").glob("*/colors.toml"))
+if not installed:
+    print("lane-colors: no installed theme colors.toml references")
+else:
+    print(f"lane-colors: checking {len(installed)} installed themes")
+for path in installed:
+    check(path.parent.name, tomllib.loads(path.read_text()))
