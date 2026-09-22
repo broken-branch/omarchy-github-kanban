@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Regenerate the synthetic marketplace preview with installed Omarchy themes."""
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "tests/harness"))
+from layout_probe import capture, fixture
+from probe_support import isolated_env
+
+THEMES = (("tokyo-night", "Tokyo Night"), ("catppuccin", "Catppuccin"),
+          ("gruvbox", "Gruvbox"), ("nord", "Nord"))
+THEME_ROOT = Path("/usr/share/omarchy/themes")
+WIDTH, HEIGHT, LABEL = 1120, 720, 36
+
+
+def png_size(path):
+    with path.open("rb") as stream:
+        header = stream.read(24)
+    assert header[:8] == b"\x89PNG\r\n\x1a\n", f"not a PNG: {path.name}"
+    return struct.unpack(">II", header[16:24])
+
+
+def main():
+    if not shutil.which("qs"):
+        print("preview: skipped; qs is unavailable")
+        return
+    if not THEME_ROOT.is_dir():
+        print("preview: skipped; /usr/share/omarchy/themes is unavailable")
+        return
+    for name, _ in THEMES:
+        if not (THEME_ROOT / name / "colors.toml").is_file():
+            print(f"preview: skipped; installed theme {name}/colors.toml is unavailable")
+            return
+
+    with tempfile.TemporaryDirectory(prefix="kanban-preview-") as temporary:
+        tree = Path(temporary)
+        panes = []
+        for name, label in THEMES:
+            source = THEME_ROOT / name
+            colors = tomllib.loads((source / "colors.toml").read_text())
+            with fixture(1) as probe:
+                for filename in ("colors.toml", "shell.toml"):
+                    if (source / filename).is_file():
+                        shutil.copy2(source / filename, probe["theme"] / filename)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    reply = probe["ipc"]("state")
+                    if reply.returncode == 0:
+                        state = json.loads(reply.stdout)
+                        if state["available"] and state["foreground"] == colors["foreground"].lower():
+                            break
+                    time.sleep(.05)
+                else:
+                    raise RuntimeError(f"{name}: fixture theme did not load")
+                probe["ipc"]("configure", WIDTH, HEIGHT, "expanded").check_returncode()
+                probe["ipc"]("population", "full").check_returncode()
+                time.sleep(.2)
+                state = probe["state"]()
+                assert len(state["laneGeometry"]["lanes"]) == 5
+                assert not any(lane["minimized"] for lane in state["laneGeometry"]["lanes"])
+                capture(probe, tree, name)
+                assert png_size(tree / f"{name}.png") == (WIDTH, HEIGHT)
+                print(f"preview: {label}: {WIDTH}x{HEIGHT}; "
+                      f'tokens: body={state["font"]}px, margin={state["margin"]}px, '
+                      f'foreground={state["foreground"]}', flush=True)
+            panes.append(dict(label=label, image=(tree / f"{name}.png").as_uri(),
+                              foreground=colors["foreground"], background=colors["background"]))
+
+        output = tree / "composite.png"
+        qml = '''import QtQuick
+import Quickshell
+
+FloatingWindow {
+    visible: true
+    width: WIDTH * 2
+    height: (HEIGHT + LABEL) * 2
+    Item {
+        id: composite
+        anchors.fill: parent
+        property var panes: PANES
+        Repeater {
+            model: composite.panes
+            Rectangle {
+                required property var modelData
+                required property int index
+                x: (index % 2) * WIDTH
+                y: Math.floor(index / 2) * (HEIGHT + LABEL)
+                width: WIDTH
+                height: HEIGHT + LABEL
+                color: modelData.background
+                Text {
+                    x: 14
+                    height: LABEL
+                    verticalAlignment: Text.AlignVCenter
+                    text: parent.modelData.label
+                    color: parent.modelData.foreground
+                    font.family: "monospace"
+                    font.pixelSize: 18
+                }
+                Image {
+                    y: LABEL
+                    width: WIDTH
+                    height: HEIGHT
+                    source: parent.modelData.image
+                    asynchronous: false
+                }
+            }
+        }
+        Timer {
+            interval: 300
+            running: true
+            onTriggered: composite.grabToImage(result => {
+                if (!result.saveToFile(OUTPUT))
+                    console.error("preview: composite save failed");
+                Qt.quit();
+            })
+        }
+    }
+}
+'''
+        for key, value in (("WIDTH", str(WIDTH)), ("HEIGHT", str(HEIGHT)),
+                           ("LABEL", str(LABEL)), ("PANES", json.dumps(panes)),
+                           ("OUTPUT", json.dumps(str(output)))):
+            qml = qml.replace(key, value)
+        (tree / "shell.qml").write_text(qml)
+        env = isolated_env(tree)
+        env.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR="1",
+                   QS_DISABLE_CRASH_HANDLER="1", QS_DISABLE_FILE_WATCHER="1", TZ="UTC")
+        subprocess.run(["qs", "-p", str(tree), "-n"], env=env, check=True, timeout=15)
+        assert png_size(output) == (WIDTH * 2, (HEIGHT + LABEL) * 2)
+        example = ROOT / "assets/kanban-example.png"
+        shutil.copyfile(output, example)
+        shutil.copyfile(example, ROOT / "preview.png")
+        print(f"preview: wrote byte-identical images, {WIDTH * 2}x{(HEIGHT + LABEL) * 2}; "
+              f"each labeled pane {WIDTH}x{HEIGHT + LABEL}")
+
+
+if __name__ == "__main__":
+    main()

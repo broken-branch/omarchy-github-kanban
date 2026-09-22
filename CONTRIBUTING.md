@@ -14,3 +14,5 @@ proven by both `scripts/plugin-probe` and `scripts/app-probe` through the native
 gate. Tests use fixture GitHub output and fake keyring commands, never network
 requests or credentials. `docs/migration.md` covers switching hosts without
 changing saved data.
+
+Run `scripts/preview` to regenerate the synthetic example image under four installed Omarchy themes.

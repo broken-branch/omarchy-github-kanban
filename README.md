@@ -1,8 +1,8 @@
 # Kanban for GitHub
 
-Kanban for GitHub is a native Omarchy board for issues and pull requests in repositories you choose. It groups work into Ready, Working, Review, Blocked, and Merged lanes, shows pull-request check status when access permits, and opens as either an Omarchy bar plugin or a standalone desktop window. GitHub access is read-only: Kanban reads repository, issue, pull-request, and check data through `gh` and never creates, edits, or closes anything on GitHub.
+Kanban for GitHub is a native Omarchy board for issues and pull requests in repositories you choose. It groups work into Ready, Working, Review, Blocked, and Merged lanes, shows pull-request check status when access permits, and opens as either an Omarchy bar plugin or a standalone desktop window. Both hosts follow the Omarchy theme and font you already have set. GitHub access is read-only: Kanban reads repository, issue, pull-request, and check data through `gh` and never creates, edits, or closes anything on GitHub.
 
-![Kanban for GitHub showing a synthetic project board](assets/kanban-example.png)
+![Kanban for GitHub showing a synthetic project board under four Omarchy themes](assets/kanban-example.png)
 
 ## Requirements
 
