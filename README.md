@@ -33,6 +33,8 @@ Change `SUPER, K` if that shortcut is already in use. Update installed plugins w
 omarchy plugin update
 ```
 
+Then run `omarchy restart shell`: the shell keeps the widget it already loaded until it restarts.
+
 Remove Kanban with:
 
 ```sh

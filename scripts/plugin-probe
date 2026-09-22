@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="kanban-plugin-") as temporary:
     env = isolated_env(tree, ("DISPLAY", "WAYLAND_DISPLAY"))
     env.update(QT_QPA_PLATFORM="offscreen", QS_DISABLE_CRASH_HANDLER="1",
                QS_DISABLE_FILE_WATCHER="1")
-    for name in ("TRACE", "CONFIG_CALLS", "WINDOWS", "THREE", "PENDING"):
+    for name in ("TRACE", "CONFIG_CALLS", "WINDOWS", "THREE", "PENDING", "RATE"):
         env["KANBAN_PROBE_" + name] = str(tree / name)
     (tree / "CONFIG_CALLS").write_text("1")
     remembered = '["fixture/one", "fixture/two"]'
@@ -42,10 +42,12 @@ with tempfile.TemporaryDirectory(prefix="kanban-plugin-") as temporary:
     backend = replace_once(
         backend, '"ready": len(items), "working": 0, "review": 0',
         '"ready": 0, "working": 0, "review": len(items)')
-    backend = replace_once(backend, '    time.sleep(1)\n    snapshots =',
-        '    time.sleep(0.1)\n    if state_path("PENDING").exists() and repo == TWO:\n'
+    backend = replace_once(backend, '    repo = arguments[arguments.index("--repo") + 1]\n    time.sleep(1)',
+                           '    repo = arguments[arguments.index("--repo") + 1]\n    time.sleep(0.1)')
+    backend = replace_once(backend, '    if state_path("RATE").exists():',
+        '    if state_path("PENDING").exists() and repo == TWO:\n'
         '        reply(command, code="access_pending", message="Fixture access pending")\n'
-        '        sys.exit(0)\n    snapshots =')
+        '        sys.exit(0)\n    if state_path("RATE").exists():')
     backend = replace_once(backend, 'command = sys.argv[1]',
         'import fcntl\n'
         'lock = open(state_path("TRACE").with_suffix(".lock"), "w")\n'
@@ -181,6 +183,7 @@ ShellRoot {
         function lane(value: string): void { widget.settings = {refreshIntervalSec: 600, badgeLane: value}; }
         function settings(): void { widget.settings = {refreshIntervalSec: 600, badgeLane: "Review"}; }
         function refresh(): void { input.mouseClick(widget, undefined, undefined, Qt.MiddleButton); }
+        function timedRefresh(): void { service.refresh(); }
         function invalidate(owner: string): void { service.invalidateCredentials(owner); }
         function add(): void { widget.activate(service.projects.length); }
         function setup(): bool {
@@ -285,6 +288,19 @@ ShellRoot {
             summary = wait_for(lambda value: set(value["counts"]) == {"alternate/three"}, "summary")
             assert summary["counts"]["alternate/three"]["review"] == 1
             (tree / "THREE").unlink()
+            ipc("probe", "refresh")
+            wait_for(lambda value: value["badge"] == "4", "summary")
+            (tree / "RATE").touch()
+            before_rate = sum(json.loads(line) == ["snapshot", ["--repo", "fixture/two"]]
+                              for line in (tree / "TRACE").read_text().splitlines())
+            ipc("probe", "refresh")
+            summary = wait_for(lambda value: "retrying at" in value["labels"][1], "summary")
+            assert "GitHub rate limit reached; retrying at " in summary["labels"][1]
+            ipc("probe", "timedRefresh")
+            time.sleep(0.2)
+            assert sum(json.loads(line) == ["snapshot", ["--repo", "fixture/two"]]
+                       for line in (tree / "TRACE").read_text().splitlines()) == before_rate + 1, "timed poll ignored retryAt"
+            (tree / "RATE").unlink()
             ipc("probe", "refresh")
             wait_for(lambda value: value["badge"] == "4", "summary")
             ipc("probe", "lane", "Blocked")

@@ -81,7 +81,7 @@ Item {
         }
         var reply = parsed.reply;
         if (!reply.ok) {
-            handleFailure(request, String(reply.code || "backend_error"), String(reply.message || "The request failed."));
+            handleFailure(request, String(reply.code || "backend_error"), String(reply.message || "The request failed."), reply.retryAt);
             return;
         }
         var unwrapped = Bridge.unwrapData(reply.data, request.command, request.context);
@@ -94,7 +94,7 @@ Item {
 
     function handleSuccess(request, data) {
     }
-    function handleFailure(request, code, message) {
+    function handleFailure(request, code, message, retryAt) {
     }
     BackendProcess {
         id: backend

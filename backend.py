@@ -7,6 +7,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -43,14 +44,28 @@ SNAPSHOT_BUDGET_SECONDS = 40
 COMMAND_BUDGET_SECONDS = 10
 TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new"
 
-def classify_gh_error(stderr: str, selected: bool) -> DomainError:
-    text = stderr.lower()
+def rate_limit_retry_at(output: str) -> str | None:
+    """Read GitHub's GraphQL reset header from an included failed response."""
+    match = re.search(r"(?im)^x-ratelimit-reset:\s*(\d+)\s*$", output)
+    if not match:
+        return None
+    try:
+        return dt.datetime.fromtimestamp(int(match.group(1)), dt.timezone.utc).isoformat(
+            timespec="seconds").replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def classify_gh_error(stderr: str, selected: bool, output: str = "") -> DomainError:
+    text = (stderr + "\n" + output).lower()
     if any(term in text for term in ("authenticat", "not logged", "bad credentials", "http 401", "token expired")):
         if selected:
             return DomainError("credential_invalid", "The selected-repository credential was denied or has expired.")
         return DomainError("auth_required", "GitHub authentication is required.")
     if any(term in text for term in ("rate limit", "rate_limit", "secondary rate")):
-        return DomainError("rate_limited", "GitHub rate limit reached.", True)
+        error = DomainError("rate_limited", "GitHub rate limit reached.", True)
+        error.retry_at = rate_limit_retry_at(output)
+        return error
     if any(term in text for term in ("could not resolve host", "network is unreachable", "connection refused", "connection timed out", "no such host", "offline")):
         return DomainError("offline", "GitHub request could not be completed.", True)
     if any(term in text for term in ("forbidden", "http 403", "resource not accessible")):
@@ -107,6 +122,17 @@ def repo_token(config: dict[str, Any], repo: str, deadline: float) -> str | None
     require_resolved_access(mode)
     return keyring_token(credential_owner, deadline) if mode == "selected" else None
 
+def parse_gh_json(output: str) -> Any:
+    """Accept a JSON body optionally preceded by gh --include response headers."""
+    body = output
+    if body.startswith("HTTP/"):
+        separator = "\r\n\r\n" if "\r\n\r\n" in body else "\n\n"
+        if separator not in body:
+            raise json.JSONDecodeError("missing response body", body, 0)
+        body = body.split(separator, 1)[1]
+    return json.loads(body)
+
+
 def run_gh(arguments: list[str], deadline: float, token: str | None) -> Any:
     environment = os.environ.copy()
     environment["GH_HOST"] = "github.com"
@@ -127,11 +153,11 @@ def run_gh(arguments: list[str], deadline: float, token: str | None) -> Any:
     except (subprocess.TimeoutExpired, OSError):
         raise DomainError("offline", "GitHub request could not be completed.", True) from None
     if completed.returncode != 0:
-        error = classify_gh_error(completed.stderr, token is not None)
+        error = classify_gh_error(completed.stderr, token is not None, completed.stdout)
         error.source_stderr = completed.stderr
         raise error
     try:
-        return json.loads(completed.stdout)
+        return parse_gh_json(completed.stdout)
     except json.JSONDecodeError:
         raise DomainError("gh_error", "GitHub returned invalid data.", True) from None
 
@@ -147,6 +173,109 @@ def effective_account(deadline: float, token: str | None) -> str:
 CARD_FIELDS = "number,title,author,labels,assignees,updatedAt"
 ISSUE_FIELDS = CARD_FIELDS + ",blockedBy"
 PR_FIELDS = CARD_FIELDS + ",isDraft,statusCheckRollup,reviewDecision,mergeStateStatus,closingIssuesReferences"
+def graphql_query(collection: str, include_checks: bool) -> str:
+    check_field = "" if not include_checks else """
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 20) { nodes {
+        __typename
+        ... on CheckRun { name status conclusion }
+        ... on StatusContext { context state }
+      } } } } } }"""
+    if collection == "issues":
+        connection = "issues(first: 50, after: $cursor, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC})"
+        nodes = """
+          number title updatedAt author { login }
+          labels(first: 10) { nodes { name } }
+          assignees(first: 5) { nodes { login } }
+          blockedBy(first: 10) { nodes { number state title } }"""
+    else:
+        state = "OPEN" if collection == "openPrs" else "MERGED"
+        connection = f"pullRequests(first: 30, after: $cursor, states: {state}, orderBy: {{field: UPDATED_AT, direction: DESC}})"
+        nodes = f"""
+          number title updatedAt isDraft reviewDecision mergeStateStatus author {{ login }}
+          labels(first: 10) {{ nodes {{ name }} }}
+          assignees(first: 5) {{ nodes {{ login }} }}
+          closingIssuesReferences(first: 10) {{ nodes {{ number }} }}
+          {check_field}"""
+    return f"""query($owner: String!, $name: String!, $cursor: String) {{
+      repository(owner: $owner, name: $name) {{
+        {connection} {{ nodes {{ {nodes} }} pageInfo {{ hasNextPage endCursor }} }}
+      }}
+      rateLimit {{ cost resetAt }}
+    }}"""
+
+
+def graph_nodes(raw: Any, collection: str) -> tuple[list[Any], dict[str, Any]]:
+    if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
+        raise DomainError("gh_error", "GitHub returned invalid data.", True)
+    errors = raw.get("errors", [])
+    if errors:
+        error = DomainError("gh_error", "GitHub request failed.", True)
+        error.source_stderr = json.dumps(errors)
+        raise error
+    repository = raw["data"].get("repository")
+    key = "issues" if collection == "issues" else "pullRequests"
+    if not isinstance(repository, dict) or not isinstance(repository.get(key), dict):
+        raise DomainError("gh_error", "GitHub returned invalid data.", True)
+    connection = repository[key]
+    nodes = connection.get("nodes")
+    page_info = connection.get("pageInfo")
+    if not isinstance(nodes, list) or not isinstance(page_info, dict):
+        raise DomainError("gh_error", "GitHub returned invalid data.", True)
+    return nodes, page_info
+
+
+def normalize_graphql_node(raw: Any) -> Any:
+    if not isinstance(raw, dict):
+        return raw
+    result = dict(raw)
+    for key in ("labels", "assignees", "closingIssuesReferences", "blockedBy"):
+        value = result.get(key)
+        if isinstance(value, dict) and "nodes" in value:
+            result[key] = value["nodes"]
+    rollup = result.get("statusCheckRollup")
+    if isinstance(rollup, dict):
+        contexts = rollup.get("contexts")
+        if isinstance(contexts, dict) and "nodes" in contexts:
+            result["statusCheckRollup"] = contexts["nodes"]
+    commits = result.pop("commits", None)
+    if isinstance(commits, dict) and isinstance(commits.get("nodes"), list) and commits["nodes"]:
+        commit = commits["nodes"][-1]
+        rollup = commit.get("commit", {}).get("statusCheckRollup") if isinstance(commit, dict) else None
+        contexts = rollup.get("contexts") if isinstance(rollup, dict) else None
+        if isinstance(contexts, dict) and isinstance(contexts.get("nodes"), list):
+            result["statusCheckRollup"] = contexts["nodes"]
+    return result
+
+
+def graphql_list(collection: str, repo: str, limit: int, deadline: float,
+                 token: str | None, include_checks: bool) -> list[Any]:
+    owner, name = repo.split("/", 1)
+    result: list[Any] = []
+    cursor = "null"
+    while len(result) < limit:
+        raw = run_gh([
+            "api", "graphql", "--include", "-f", "query=" + graphql_query(collection, include_checks),
+            "-F", "owner=" + owner, "-F", "name=" + name, "-F", "cursor=" + cursor,
+        ], deadline, token)
+        try:
+            nodes, page_info = graph_nodes(raw, collection)
+        except DomainError as error:
+            if token is not None and include_checks and checks_permission_error(getattr(error, "source_stderr", "")):
+                raise ChecksPermissionDenied from None
+            raise
+        result.extend(normalize_graphql_node(node) for node in nodes[:limit - len(result)])
+        has_next = page_info.get("hasNextPage")
+        next_cursor = page_info.get("endCursor")
+        if not isinstance(has_next, bool) or (has_next and not isinstance(next_cursor, str)):
+            raise DomainError("gh_error", "GitHub returned invalid page data.", True)
+        if not has_next or len(result) >= limit:
+            break
+        cursor = next_cursor
+    return result
+
+
+class ChecksPermissionDenied(Exception):
+    pass
 
 def checks_permission_error(stderr: str) -> bool:
     text = stderr.lower()
@@ -164,16 +293,15 @@ def gh_read(arguments: list[str], fields: str, deadline: float, token: str | Non
         fallback_fields = ",".join(field for field in fields.split(",") if field != "statusCheckRollup")
         return run_gh([*arguments, "--json", fallback_fields], deadline, token)
 
-def gh_list(kind: str, repo: str, state: str, limit: int, fields: str, deadline: float, token: str | None) -> list[Any]:
-    value = gh_read([kind, "list", "--repo", repo, "--state", state, "--limit", str(limit)], fields, deadline, token)
-    if not isinstance(value, list):
-        raise DomainError("gh_error", "GitHub returned invalid list data.", True)
-    return value
-
 def snapshot(repo: str, deadline: float, token: str | None) -> dict[str, Any]:
-    raw_issues = gh_list("issue", repo, "open", ISSUE_LIMIT, ISSUE_FIELDS, deadline, token)
-    raw_open_prs = gh_list("pr", repo, "open", OPEN_PR_LIMIT, PR_FIELDS, deadline, token)
-    raw_merged_prs = gh_list("pr", repo, "merged", MERGED_PR_LIMIT, PR_FIELDS, deadline, token)
+    try:
+        raw_issues = graphql_list("issues", repo, ISSUE_LIMIT, deadline, token, True)
+        raw_open_prs = graphql_list("openPrs", repo, OPEN_PR_LIMIT, deadline, token, True)
+        raw_merged_prs = graphql_list("mergedPrs", repo, MERGED_PR_LIMIT, deadline, token, True)
+    except ChecksPermissionDenied:
+        raw_issues = graphql_list("issues", repo, ISSUE_LIMIT, deadline, token, False)
+        raw_open_prs = graphql_list("openPrs", repo, OPEN_PR_LIMIT, deadline, token, False)
+        raw_merged_prs = graphql_list("mergedPrs", repo, MERGED_PR_LIMIT, deadline, token, False)
     open_prs = [pr_card(repo, raw) for raw in raw_open_prs]
     linked = {number for card in open_prs for number in card["linkedIssues"]}
     issue_cards = [issue_card(repo, raw) for raw in raw_issues]
@@ -421,6 +549,8 @@ def main(argv: list[str] | None = None) -> int:
             "version": VERSION, "ok": False, "command": args.command,
             "code": error.code, "message": error.message, "retryable": error.retryable,
         }
+        if getattr(error, "retry_at", None):
+            reply["retryAt"] = error.retry_at
     json.dump(reply, sys.stdout, ensure_ascii=False, separators=(",", ":"))
     sys.stdout.write("\n")
     return 0

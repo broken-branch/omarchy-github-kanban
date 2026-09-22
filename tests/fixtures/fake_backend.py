@@ -2,6 +2,7 @@
 """Controlled backend for the plugin and standalone probes."""
 import json
 import os
+import datetime as dt
 from pathlib import Path
 import sys
 import time
@@ -46,12 +47,14 @@ def trace(command, arguments):
         output.write(json.dumps([command, arguments]) + "\n")
 
 
-def reply(command, data=None, code=None, message=None):
+def reply(command, data=None, code=None, message=None, retry_at=None):
     payload = {"version": 1, "ok": code is None, "command": command}
     if code is None:
         payload["data"] = data
     else:
         payload.update(code=code, message=message, retryable=False)
+        if retry_at:
+            payload["retryAt"] = retry_at
     print(json.dumps(payload), flush=True)
 
 
@@ -99,6 +102,11 @@ elif command == "windows-set":
 elif command == "snapshot":
     repo = arguments[arguments.index("--repo") + 1]
     time.sleep(1)
+    if state_path("RATE").exists():
+        retry_at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1)).isoformat(
+            timespec="seconds").replace("+00:00", "Z")
+        reply(command, code="rate_limited", message="GitHub rate limit reached.", retry_at=retry_at)
+        raise SystemExit(0)
     snapshots = {ONE: ONE_SNAPSHOT, TWO: TWO_SNAPSHOT, THREE: THREE_SNAPSHOT}
     reply(command, {"snapshot": snapshots[repo]})
 elif command == "detail":

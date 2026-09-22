@@ -3,6 +3,7 @@ import QtQuick.Window
 import Quickshell
 import "Bridge.js" as Bridge
 import "Commons"
+import "views/Time.js" as Time
 
 RequestQueue {
     id: root
@@ -19,6 +20,7 @@ RequestQueue {
         })
     property var snapshots: ({})
     property var snapshotErrors: ({})
+    property var snapshotRetryAts: ({})
     property var currentSnapshot: ({
             "items": [],
             "counts": {}
@@ -112,6 +114,9 @@ RequestQueue {
             var changedErrors = Bridge.copyMap(snapshotErrors);
             delete changedErrors[request.context.repo];
             snapshotErrors = changedErrors;
+            var changedRetries = Bridge.copyMap(snapshotRetryAts);
+            delete changedRetries[request.context.repo];
+            snapshotRetryAts = changedRetries;
             if (request.context.repo === activeRepo)
                 currentSnapshot = data;
             return;
@@ -129,6 +134,7 @@ RequestQueue {
         var retained = Bridge.retainAccessCompatibleCache(config, data, snapshots, snapshotErrors);
         snapshots = retained.snapshots;
         snapshotErrors = retained.errors;
+        snapshotRetryAts = Bridge.retainAccessCompatibleCache(config, data, snapshotRetryAts, {}).snapshots;
         var previousRepo = activeRepo;
         var previousMode = Bridge.accessMode(config, activeRepo);
         var wasLoading = configStatus !== "ready";
@@ -160,14 +166,20 @@ RequestQueue {
             checkAuth();
         }
         if ((changed || wasLoading) && activeRepo && !Bridge.accessPending(config, activeRepo))
-            refreshSnapshot();
+            refreshSnapshot(false);
     }
 
-    function handleFailure(request, code, message) {
-        var display = message + " (" + code + ")";
+    function handleFailure(request, code, message, retryAt) {
+        var display = code === "rate_limited" && retryAt ? "GitHub rate limit reached; retrying at " + Time.clock(retryAt) : message + " (" + code + ")";
         if (request.command === "snapshot") {
             snapshotLoading = false;
             setMapValue("snapshotErrors", request.context.repo, display);
+            var retries = Bridge.copyMap(snapshotRetryAts);
+            if (code === "rate_limited" && retryAt)
+                retries[request.context.repo] = retryAt;
+            else
+                delete retries[request.context.repo];
+            snapshotRetryAts = retries;
             return;
         }
         if (request.command === "detail") {
@@ -205,8 +217,10 @@ RequestQueue {
         }, snapshots);
     }
 
-    function refreshSnapshot() {
+    function refreshSnapshot(force) {
         if (!activeRepo || Bridge.accessPending(config, activeRepo))
+            return;
+        if (force === false && Bridge.retryPending(snapshotRetryAts[activeRepo]))
             return;
         snapshotLoading = true;
         enqueue("snapshot", ["--repo", activeRepo], "snapshot:" + activeRepo, 45000, {
@@ -289,6 +303,7 @@ RequestQueue {
         };
         snapshots = retained.snapshots;
         snapshotErrors = retained.errors;
+        snapshotRetryAts = owner ? Bridge.invalidateOwnerCache(owner, snapshotRetryAts, {}).snapshots : ({});
         showActiveSnapshot();
     }
 
@@ -377,6 +392,6 @@ RequestQueue {
         interval: 300000
         repeat: true
         running: false
-        onTriggered: root.refreshSnapshot()
+        onTriggered: root.refreshSnapshot(false)
     }
 }

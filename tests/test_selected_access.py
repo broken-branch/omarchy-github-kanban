@@ -130,6 +130,18 @@ class SelectedAccessTest(BackendTestCase):
         self.assertEqual(failed["code"], "gh_error")
         self.assertEqual(len(unrelated_log.read_text(encoding="utf-8").splitlines()), 1)
 
+    def test_selected_snapshot_recovers_from_partial_graphql_check_permission_errors(self):
+        credential = "sentinel-" + uuid.uuid4().hex
+        self.add_repo()
+        self.reply("auth-set", "--owner", "octo", "--mode", "selected")
+        response = self.reply(
+            "snapshot", FAKE_GH_FIXTURE=FIXTURES / "snapshot.json", FAKE_SECRET_VALUE=credential,
+            FAKE_GH_CHECKS_PARTIAL="1",
+        )
+        self.assertTrue(response["ok"])
+        cards = response["data"]["snapshot"]["items"]
+        self.assertTrue(all(not card["checksAvailable"] for card in cards if card["kind"] == "pr"))
+
     def test_terminal_helper_sends_token_only_to_secret_tool_stdin(self):
         credential = "sentinel-" + uuid.uuid4().hex
         helper = ROOT / "bin" / "omarchy-kanban-store-token"

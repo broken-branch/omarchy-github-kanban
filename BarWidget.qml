@@ -144,7 +144,8 @@ ShellUi.BarWidget {
                             return "Add a project…";
                         var counts = root.service.configAvailable && root.service.counts[modelData.repo];
                         if (!counts)
-                            return modelData.repo + " — unavailable";
+                            return modelData.repo + " — " + (root.service.retryAts[modelData.repo]
+                                ? root.service.errors[modelData.repo] : "unavailable");
                         return modelData.repo + "\n" + ["Ready", "Working", "Review", "Blocked", "Merged"].map(lane => lane + " " + counts[lane.toLowerCase()]).join(" · ");
                     }
                 }

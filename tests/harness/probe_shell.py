@@ -31,6 +31,7 @@ Main {
                 detailCardId: root.appController.detailCardId,
                 detailItemId: root.appController.detailItem ? root.appController.detailItem.id : "",
                 detailError: root.appController.detailError,
+                snapshotError: root.appController.snapshotErrors[root.appController.activeRepo] || "",
                 configError: root.appController.configError,
                 refreshRunning: root.appController.probeRefreshRunning,
                 cacheCount: Object.keys(root.appController.snapshots).length,
@@ -71,6 +72,7 @@ Main {
         function retryConfig(): void { root.appController.loadConfig(); }
         function switchToTwo(): void { root.select(root.appController, "fixture/two", false); }
         function refresh(): void { root.appController.refreshSnapshot(); }
+        function timedRefresh(): void { root.appController.refreshSnapshot(false); }
         function detailA(): void { root.appController.showDetail({id: "fixture/two#issue:1", repo: "fixture/two", kind: "issue", number: 1}); }
         function detailB(): void { root.appController.showDetail({id: "fixture/two#issue:2", repo: "fixture/two", kind: "issue", number: 2}); }
         function timeoutDetail(): void { root.appController.showDetail({id: "fixture/two#issue:99", repo: "fixture/two", kind: "issue", number: 99}, true); }

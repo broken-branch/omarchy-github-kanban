@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell.Io
 import "app" as App
 import "app/Bridge.js" as Bridge
+import "app/views/Time.js" as Time
 
 App.Windows {
     id: root
@@ -14,6 +15,8 @@ App.Windows {
         })
     property bool configAvailable: false
     property var counts: ({})
+    property var errors: ({})
+    property var retryAts: ({})
     readonly property var projects: config.repositories
     readonly property string badgeText: {
         if (badgeLane === "None")
@@ -85,9 +88,11 @@ App.Windows {
             poll: force === true
         });
     }
-    function pollProjects() {
+    function pollProjects(force) {
         for (var project of projects) {
             if (Bridge.accessPending(config, project.repo))
+                continue;
+            if (!force && Bridge.retryPending(retryAts[project.repo]))
                 continue;
             reader.enqueue("snapshot", ["--repo", project.repo], "snapshot:" + project.repo, 45000, {
                 repo: project.repo
@@ -96,6 +101,8 @@ App.Windows {
     }
     function initializeConfig(source, data, request) {
         counts = Bridge.retainAccessCompatibleCache(config, data, counts, {}).snapshots;
+        errors = Bridge.retainAccessCompatibleCache(config, data, errors, {}).snapshots;
+        retryAts = Bridge.retainAccessCompatibleCache(config, data, retryAts, {}).snapshots;
         config = data;
         configAvailable = true;
         reader.requestQueue = Bridge.invalidateCredentialReads("", reader.latestRequest, reader.requestQueue, reader.activeRequest);
@@ -105,11 +112,13 @@ App.Windows {
                 retained[project.repo] = counts[project.repo];
         counts = retained;
         if (badgeLane !== "None" || popupOpen || request.context.poll)
-            pollProjects();
+            pollProjects(request.context.poll === true);
         return false;
     }
     function invalidateCredentials(owner) {
         counts = owner ? Bridge.invalidateOwnerCache(owner, counts, {}).snapshots : ({});
+        errors = owner ? Bridge.invalidateOwnerCache(owner, errors, {}).snapshots : ({});
+        retryAts = owner ? Bridge.invalidateOwnerCache(owner, retryAts, {}).snapshots : ({});
         reader.requestQueue = Bridge.invalidateCredentialReads(owner, reader.latestRequest, reader.requestQueue, reader.activeRequest);
         for (var entry of windows)
             entry.appController.invalidateCredentials(owner);
@@ -136,15 +145,30 @@ App.Windows {
                 var next = Bridge.copyMap(root.counts);
                 next[request.context.repo] = data.counts;
                 root.counts = next;
+                var errors = Bridge.copyMap(root.errors);
+                delete errors[request.context.repo];
+                root.errors = errors;
+                var retries = Bridge.copyMap(root.retryAts);
+                delete retries[request.context.repo];
+                root.retryAts = retries;
             }
         }
-        function handleFailure(request, code, message) {
+        function handleFailure(request, code, message, retryAt) {
             if (request.command === "config")
                 root.configAvailable = false;
             else {
                 var next = Bridge.copyMap(root.counts);
                 delete next[request.context.repo];
                 root.counts = next;
+                var errors = Bridge.copyMap(root.errors);
+                errors[request.context.repo] = code === "rate_limited" && retryAt ? "GitHub rate limit reached; retrying at " + Time.clock(retryAt) : message;
+                root.errors = errors;
+                var retries = Bridge.copyMap(root.retryAts);
+                if (code === "rate_limited" && retryAt)
+                    retries[request.context.repo] = retryAt;
+                else
+                    delete retries[request.context.repo];
+                root.retryAts = retries;
             }
         }
     }

@@ -23,6 +23,11 @@ counts, or “unavailable”. Arrow keys select a row; Enter or click opens its 
 Escape dismisses the popup. The final “Add a project…” row opens setup in a window.
 Middle click refreshes all projects.
 
+A GitHub rate-limit error with a reset time is rendered on the board status line
+and its popup row as `GitHub rate limit reached; retrying at HH:MM`, using the
+system local zone. Timed window refresh and service polling leave that repository
+alone until then; `r`, Refresh, Retry, and middle click remain explicit reads.
+
 Polling, settings and badge rules: `contract.md`, Plugin service polling.
 
 ## Root, identity and lifecycle

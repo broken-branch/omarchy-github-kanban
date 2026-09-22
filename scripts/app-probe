@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory(prefix="kanban-probe-") as temporary:
     env["KANBAN_PROBE_WINDOWS_DELAY"] = str(tree / "windows-delay")
     env["KANBAN_PROBE_WINDOWS_FAIL"] = str(tree / "windows-fail")
     env["KANBAN_PROBE_THREE"] = str(tree / "third-repository")
+    env["KANBAN_PROBE_RATE"] = str(tree / "rate-limit")
     env["QT_QPA_PLATFORM"] = "wayland" if DESKTOP else "offscreen"
     env["QS_DISABLE_CRASH_HANDLER"] = "1"
     env["QS_DISABLE_FILE_WATCHER"] = "1"
@@ -198,6 +199,16 @@ with tempfile.TemporaryDirectory(prefix="kanban-probe-") as temporary:
         time.sleep(1.1)
         assert state()["activeRepo"] == "fixture/two" and state()["snapshotRepo"] == "fixture/two"
         emit("repository-switch-rejects-old-snapshot", active=switched["activeRepo"], snapshot=switched["snapshotRepo"])
+        (tree / "rate-limit").touch()
+        before_rate = len(trace_path.read_text().splitlines())
+        ipc("probe", "refresh")
+        limited = wait_state("rate limit", lambda value: "retrying at" in value["snapshotError"])
+        assert limited["snapshotError"].startswith("GitHub rate limit reached; retrying at "), limited
+        ipc("probe", "timedRefresh")
+        time.sleep(0.2)
+        assert len(trace_path.read_text().splitlines()) == before_rate + 1, "timed refresh ignored retryAt"
+        (tree / "rate-limit").unlink()
+        emit("rate-limit-backoff", message=limited["snapshotError"])
         ipc("probe", "detailA")
         wait_trace("detail", ["--repo", "fixture/two", "--kind", "issue", "--number", "1"])
         ipc("probe", "detailB")

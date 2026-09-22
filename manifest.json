@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.broken-branch.kanban",
   "name": "Kanban for GitHub",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "broken-branch",
   "license": "MIT",
   "description": "Open your GitHub issues and pull requests as project boards.",

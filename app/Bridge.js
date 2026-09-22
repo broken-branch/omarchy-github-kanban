@@ -156,6 +156,11 @@ function copyMap(source) {
     return result
 }
 
+function retryPending(retryAt) {
+    var when = Date.parse(String(retryAt || ""))
+    return !isNaN(when) && when > Date.now()
+}
+
 function parseReply(output, command) {
     var framed = String(output)
     if (framed.length < 2 || framed[framed.length - 1] !== "\n")
@@ -185,6 +190,8 @@ function parseReply(output, command) {
         ]
         if (!fields(reply, {code: oneOf(errorCodes), message: "string", retryable: "boolean"}))
             return { "valid": false, "message": "The backend returned an invalid error." }
+        if (reply.retryAt !== undefined && !timestamp(reply.retryAt))
+            return { "valid": false, "message": "The backend returned an invalid retry time." }
     }
     return { "valid": true, "reply": reply }
 }

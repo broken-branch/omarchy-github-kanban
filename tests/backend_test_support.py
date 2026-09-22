@@ -45,10 +45,12 @@ if expected_token is not None and os.environ.get("GH_TOKEN") != expected_token:
 
 error = os.environ.get("FAKE_GH_ERROR")
 if error:
+    if os.environ.get("FAKE_GH_RATE_RESET"):
+        sys.stdout.write("HTTP/2 403\nX-RateLimit-Reset: " + os.environ["FAKE_GH_RATE_RESET"] + "\n\n")
     sys.stderr.write(error + "\n")
     raise SystemExit(1)
 
-if os.environ.get("FAKE_GH_CHECKS_DENIED") and "statusCheckRollup" in arguments[-1]:
+if os.environ.get("FAKE_GH_CHECKS_DENIED") and any("statusCheckRollup" in argument for argument in arguments):
     sys.stderr.write("GraphQL: Resource not accessible by personal access token (statusCheckRollup)\n")
     raise SystemExit(1)
 
@@ -57,7 +59,81 @@ if arguments[:2] == ["api", "user"]:
     raise SystemExit(0)
 
 fixture = json.loads(Path(os.environ["FAKE_GH_FIXTURE"]).read_text(encoding="utf-8"))
-if len(arguments) >= 2 and arguments[1] == "list":
+if arguments[:2] == ["api", "graphql"]:
+    query = next((argument.split("=", 1)[1] for argument in arguments if argument.startswith("query=")), "")
+    if "issues(first:" in query:
+        key = "issue list open"
+        connection = "issues"
+    elif "states: OPEN" in query:
+        key = "pr list open"
+        connection = "pullRequests"
+    else:
+        key = "pr list merged"
+        connection = "pullRequests"
+    value = fixture.get(key)
+    if isinstance(value, dict) and "generate" in value:
+        count = value["generate"]
+        cursor = next((argument.split("=", 1)[1] for argument in arguments if argument.startswith("cursor=")), "null")
+        start = 0 if cursor == "null" else int(cursor)
+        page_size = 50 if connection == "issues" else 30
+        value = []
+        for number in range(start + 1, min(count, start + page_size) + 1):
+            item = {
+                "number": number,
+                "title": f"Generated {number}",
+                "author": None,
+                "labels": [],
+                "assignees": [],
+                "updatedAt": f"2026-01-{((number - 1) % 28) + 1:02d}T00:00:00Z",
+            }
+            if connection == "issues":
+                item["blockedBy"] = []
+            else:
+                item.update({
+                    "isDraft": False,
+                    "statusCheckRollup": [],
+                    "reviewDecision": "",
+                    "mergeStateStatus": "UNKNOWN",
+                    "closingIssuesReferences": [],
+                })
+            value.append(item)
+        has_next = start + page_size < count
+        end_cursor = str(start + page_size) if has_next else None
+    elif isinstance(value, list):
+        cursor = next((argument.split("=", 1)[1] for argument in arguments if argument.startswith("cursor=")), "null")
+        start = 0 if cursor == "null" else int(cursor)
+        page_size = 50 if connection == "issues" else 30
+        all_items = value
+        value = all_items[start:start + page_size]
+        has_next = start + page_size < len(all_items)
+        end_cursor = str(start + page_size) if has_next else None
+    else:
+        sys.stderr.write("fixture key missing\n")
+        raise SystemExit(2)
+    def connection_node(item):
+        node = dict(item)
+        for field in ("labels", "assignees", "blockedBy", "closingIssuesReferences"):
+            if field in node:
+                node[field] = {"nodes": node[field]}
+        if isinstance(node.get("statusCheckRollup"), list):
+            node["commits"] = {
+                "nodes": [{"commit": {"statusCheckRollup": {
+                    "contexts": {"nodes": node["statusCheckRollup"]}
+                }}}]
+            }
+            node.pop("statusCheckRollup")
+        if "statusCheckRollup {" not in query:
+            node.pop("statusCheckRollup", None)
+            node.pop("commits", None)
+        return node
+    response = {"data": {"repository": {connection: {"nodes": [connection_node(item) for item in value],
+        "pageInfo": {"hasNextPage": has_next, "endCursor": end_cursor}}},
+        "rateLimit": {"cost": 1, "resetAt": "2026-01-01T01:00:00Z"}}}
+    if os.environ.get("FAKE_GH_CHECKS_PARTIAL") and "statusCheckRollup" in query:
+        response["errors"] = [{"message": "Resource not accessible by personal access token (statusCheckRollup)"}]
+    json.dump(response, sys.stdout)
+    raise SystemExit(0)
+elif len(arguments) >= 2 and arguments[1] == "list":
     state = arguments[arguments.index("--state") + 1]
     key = f"{arguments[0]} list {state}"
 elif len(arguments) >= 3 and arguments[1] == "view":

@@ -189,8 +189,11 @@ class BackendTest(BackendTestCase):
         self.assertEqual(cards["octo/widgets#pr:9"]["lane"], "merged")
         invocations = [json.loads(line) for line in self.gh_log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(invocations), 3)
-        self.assertIn("blockedBy", invocations[0][-1])
-        self.assertNotIn("blockedBy", invocations[1][-1])
+        queries = [next(argument for argument in args if argument.startswith("query=")) for args in invocations]
+        self.assertIn("issues(first: 50", queries[0])
+        self.assertIn("blockedBy(first: 10)", queries[0])
+        self.assertIn("pullRequests(first: 30", queries[1])
+        self.assertNotIn("blockedBy(first: 10)", queries[1])
 
     def test_list_limits_load_more_than_default_page_and_report_bounds(self):
         self.add_repo()
@@ -198,8 +201,11 @@ class BackendTest(BackendTestCase):
         self.assertEqual(len([card for card in data["items"] if card["kind"] == "issue"]), 35)
         self.assertEqual(data["truncated"], {"issues": False, "openPrs": False, "mergedPrs": True})
         invocations = [json.loads(line) for line in self.gh_log.read_text(encoding="utf-8").splitlines()]
-        limits = {(args[0], args[args.index("--state") + 1]): args[args.index("--limit") + 1] for args in invocations}
-        self.assertEqual(limits, {("issue", "open"): "1000", ("pr", "open"): "1000", ("pr", "merged"): "30"})
+        queries = [next(argument for argument in args if argument.startswith("query=")) for args in invocations]
+        self.assertEqual(len(queries), 3)
+        self.assertIn("issues(first: 50", queries[0])
+        self.assertIn("pullRequests(first: 30", queries[1])
+        self.assertIn("states: MERGED", queries[2])
 
         bounded = self.reply("snapshot", FAKE_GH_FIXTURE=FIXTURES / "truncated.json")["data"]["snapshot"]
         self.assertEqual(len(bounded["items"]), 2030)
@@ -248,12 +254,15 @@ class BackendTest(BackendTestCase):
 
         deadlines = []
 
-        def empty_list(arguments, deadline, token=None):
+        def empty_page(arguments, deadline, token=None):
             deadlines.append(deadline)
-            return []
+            query = next(argument for argument in arguments if argument.startswith("query="))
+            connection = "issues" if "issues(first:" in query else "pullRequests"
+            return {"data": {"repository": {connection: {"nodes": [], "pageInfo": {
+                "hasNextPage": False, "endCursor": None}}}}}
 
         with mock.patch.object(BACKEND_MODULE.time, "monotonic", return_value=200.0):
-            with mock.patch.object(BACKEND_MODULE, "run_gh", side_effect=empty_list):
+            with mock.patch.object(BACKEND_MODULE, "run_gh", side_effect=empty_page):
                 BACKEND_MODULE.snapshot("octo/widgets", 240.0, None)
         self.assertEqual(deadlines, [240.0, 240.0, 240.0])
         self.assertLess(BACKEND_MODULE.SNAPSHOT_BUDGET_SECONDS, 45)
@@ -313,6 +322,14 @@ class BackendTest(BackendTestCase):
                 self.assertNotIn("data", failed)
                 self.assertNotIn("fetchedAt", failed)
         self.assertEqual((self.home / ".config" / "omarchy-kanban" / "config.json").read_bytes(), config_before)
+
+    def test_graphql_rate_limit_uses_the_failed_graphql_response_reset_header(self):
+        self.add_repo()
+        response = self.reply(
+            "snapshot", FAKE_GH_ERROR="API rate limit exceeded", FAKE_GH_RATE_RESET="1767225660",
+        )
+        self.assertEqual(response["code"], "rate_limited")
+        self.assertEqual(response["retryAt"], "2026-01-01T00:01:00Z")
 
     def test_open_commands_use_only_validated_canonical_targets(self):
         project = self.root / "a project"
