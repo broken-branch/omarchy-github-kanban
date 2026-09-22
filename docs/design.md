@@ -256,9 +256,11 @@ coordination, close cleanup, and reopen. Layout harnesses instantiate the comple
 views for wide/narrow loading, error, content, setup, access, theme, density, and
 board-resize behavior.
 
-The gates cover app assets and plugin metadata. `scripts/plugin-probe` loads the
-bar entry point in real offscreen Quickshell with symlinked installed shell
-modules, a stub bar and fixture backend; it checks all-project counts, unavailable
+The gates cover app assets and plugin metadata. `scripts/plugin-probe` creates the
+third-party service parentless with `Qt.createComponent(...).createObject(null)`
+only after its ShellRoot has completed, then loads the bar entry point in real
+offscreen Quickshell with symlinked installed shell modules, a stub bar carrying
+the production-shaped scoped `bar.shell` proxy and fixture backend; it checks all-project counts, unavailable
 badges, settings, popup keyboard selection, live boards, setup, close survival and remembered-list isolation.
 Offscreen Quickshell cannot load a layer-shell PanelWindow: this probe substitutes
 only a floating popup surface and exercises the production content. Compositor

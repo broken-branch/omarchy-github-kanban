@@ -85,14 +85,19 @@ import "plugin" as Plugin
 
 ShellRoot {
     id: root
-    Plugin.Service { id: service }
+    property var service: null
+    function ensureService() {
+        var component = Qt.createComponent(Qt.resolvedUrl("plugin/Service.qml"), Component.PreferSynchronous);
+        service = component.createObject(null);
+    }
     QtObject {
-        id: shell
+        id: pluginShell
         function serviceFor(id) { return service; }
     }
     QtObject {
         id: bar
         property string position: "top"
+        property var shell: pluginShell
         property string fontFamily: "monospace"
         property color urgent: palette.highlight
         property bool foregroundAnimationEnabled: false
@@ -118,7 +123,6 @@ ShellRoot {
         Plugin.BarWidget {
             id: widget
             bar: bar
-            shell: shell
             settings: ({refreshIntervalSec: 120, badgeLane: "Review"})
         }
     }
@@ -128,11 +132,15 @@ ShellRoot {
     }
     IpcHandler {
         target: "probe"
+        function ready(): bool { return true; }
+        function create(): void { root.ensureService(); }
         function state(): string {
             return JSON.stringify(service.windows.map(entry => ({
                         repo: entry.appController.activeRepo,
                         title: entry.appWindow.title,
                         visible: entry.appWindow.visible,
+                        mapped: entry.appWindow.backingWindowVisible,
+                        hasWindow: entry.appWindow.contentItem.Window.window !== null,
                         cards: entry.appController.currentSnapshot.items.length,
                         refreshing: entry.appController.probeRefreshRunning
                     })));
@@ -175,7 +183,12 @@ ShellRoot {
         function refresh(): void { input.mouseClick(widget, undefined, undefined, Qt.MiddleButton); }
         function invalidate(owner: string): void { service.invalidateCredentials(owner); }
         function add(): void { widget.activate(service.projects.length); }
-        function setup(): bool { return service.windows.some(entry => entry.appController.contentMode === "setup"); }
+        function setup(): bool {
+            return service.windows.some(entry => entry.appController.contentMode === "setup"
+                                        && entry.appWindow.visible
+                                        && entry.appWindow.backingWindowVisible
+                                        && entry.appWindow.contentItem.Window.window !== null);
+        }
         function vertical(): bool {
             bar.vertical = true;
             return widget.width === bar.barSize && widget.height > 0;
@@ -202,9 +215,20 @@ ShellRoot {
             time.sleep(0.05)
         raise AssertionError(f"plugin state did not arrive; last state: {last_state}")
 
+    def wait_for_probe():
+        deadline = time.monotonic() + STATE_WAIT_TIMEOUT
+        while time.monotonic() < deadline:
+            assert child.poll() is None, "plugin host exited"
+            if ipc("probe", "ready", check=False).returncode == 0:
+                return
+            time.sleep(0.05)
+        raise AssertionError("plugin IPC did not arrive")
+
     with tempfile.TemporaryFile(mode="w+") as log:
         child = subprocess.Popen(["qs", "-p", str(host), "-n"], env=env, stdout=log, stderr=log)
         try:
+            wait_for_probe()
+            ipc("probe", "create")
             assert wait_for(lambda value: True) == [], "opened a window at startup"
             summary = wait_for(lambda value: value["badge"] == "4", "summary")
             assert summary["counts"] == {
@@ -225,13 +249,16 @@ ShellRoot {
             ipc("probe", "forwarded")
             wait_for(lambda value: value["opened"], "summary")
             ipc("probe", "second")
-            two = wait_for(lambda value: len(value) == 1 and value[0]["repo"] == "fixture/two" and value[0]["cards"] == 3)
+            two = wait_for(lambda value: len(value) == 1 and value[0]["repo"] == "fixture/two"
+                           and value[0]["cards"] == 3 and value[0]["visible"]
+                           and value[0]["mapped"] and value[0]["hasWindow"])
             assert two[0]["title"] == "Kanban — fixture/two" and two[0]["refreshing"]
             ipc("probe", "close")
             wait_for(lambda value: value == [])
             assert child.poll() is None, "last window quit the shell"
             ipc("io.github.broken-branch.kanban", "openProject", "fixture/two")
-            wait_for(lambda value: len(value) == 1 and value[0]["cards"] == 3)
+            wait_for(lambda value: len(value) == 1 and value[0]["cards"] == 3
+                     and value[0]["visible"] and value[0]["mapped"] and value[0]["hasWindow"])
             ipc("probe", "hide")
             ipc("io.github.broken-branch.kanban", "openProject", "fixture/two")
             wait_for(lambda value: len(value) == 1 and value[0]["visible"])
@@ -275,7 +302,7 @@ ShellRoot {
             calls = [json.loads(line)[0] for line in (tree / "TRACE").read_text().splitlines()]
             assert "windows-set" not in calls
             assert not (tree / "TRACE.overlap").exists(), "plugin backend processes overlapped"
-            print("plugin-probe: all-project counts, owner-scoped invalidation, selected-row marker, complete badge, pending access, popup keyboard, live settings, shared backend boards, setup, closeAll and remembered-list isolation passed")
+            print("plugin-probe: parentless late-created service, mapped project and setup windows, all-project counts, owner-scoped invalidation, selected-row marker, complete badge, pending access, popup keyboard, live settings, shared backend boards, closeAll and remembered-list isolation passed")
         except Exception:
             print(scrubbed(log, ROOT, tree))
             raise

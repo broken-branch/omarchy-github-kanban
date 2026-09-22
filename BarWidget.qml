@@ -6,8 +6,8 @@ import "app/Commons"
 
 ShellUi.BarWidget {
     id: root
-    property var shell: null
-    readonly property var service: shell ? shell.serviceFor("io.github.broken-branch.kanban") : null
+    readonly property var service: bar && bar.shell
+        ? bar.shell.serviceFor("io.github.broken-branch.kanban") : null
     property bool opened: false
     readonly property string badgeText: badgeLane === "None" ? "" : service ? service.badgeText : "?"
     readonly property int refreshSeconds: Number(setting("refreshIntervalSec", 300))

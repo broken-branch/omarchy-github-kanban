@@ -119,6 +119,11 @@ repositories. `closeAll` closes all this service's board windows, stops their
 controllers and leaves the shell alive. Ctrl+Q has the same plugin behavior.
 Compositor focus policy remains authoritative.
 
+The bar-widget host supplies its capability-scoped shell proxy through
+`bar.shell`; the widget resolves its own service with
+`bar.shell.serviceFor("io.github.broken-branch.kanban")`. It does not rely on a
+top-level `shell` property, which third-party bar-widget injection does not provide.
+
 Plugin startup opens no boards and loads saved project config for summary polling.
 The plugin never restores `config.windows` and never sends `windows-set`; ordinary
 config reads may carry that field without giving it a plugin lifecycle effect.
