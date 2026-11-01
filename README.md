@@ -2,6 +2,10 @@
 
 Kanban for GitHub is a native Omarchy board for issues and pull requests in repositories you choose. It groups work into Ready, Working, Review, Blocked, and Merged lanes, shows pull-request check status when access permits, and opens as either an Omarchy bar plugin or a standalone desktop window. Both hosts follow the Omarchy theme and font you already have set. GitHub access is read-only: Kanban reads repository, issue, pull-request, and check data through `gh` and never creates, edits, or closes anything on GitHub.
 
+To check a checkout with Python 3 and Node.js, run [`sh scripts/check-portable`](scripts/check-portable). It uses fixtures without GitHub credentials or an Omarchy desktop.
+
+`gh` → Python normalization → shared board model → plugin / standalone views.
+
 ![Kanban for GitHub showing a synthetic project board under four Omarchy themes](assets/kanban-example.png)
 
 ## Requirements
@@ -76,7 +80,15 @@ Both hosts follow the active Omarchy theme and live `shell.toml` overrides. Text
 
 ## Development
 
-With Python 3 and Node.js available, `sh scripts/check-portable` runs fixture-based tests without GitHub, credentials, or an Omarchy desktop. On an Omarchy desktop with Quickshell and Qt QML tools, `sh scripts/check` adds QML lint/format, Qt Quick tests, offscreen theme, layout, board, standalone-app, and plugin probes, manifest validation, and a staged install smoke test; it does not install or enable anything on the live desktop.
+Run the portable and native gates separately from the checkout root:
+
+| Verification | Command | Scope and requirements |
+| --- | --- | --- |
+| Portable checks | [`sh scripts/check-portable`](scripts/check-portable) | Python 3 and Node.js; backend, access, launcher, theme, board-model and bridge fixtures, Python/shell syntax, and manifest validation. No GitHub credentials or desktop. |
+| Native Qt / Quickshell probes | [`sh scripts/check`](scripts/check) | Omarchy, Quickshell and Qt QML tools; QML lint/format, Qt Quick tests, offscreen theme, layout, board, app and plugin probes, plugin validation, and staged install smoke checks. Uses fixtures; does not install or enable the app on the live desktop. |
+| Authenticated GitHub smoke tests | No command defined in this repository. | The test suites use fake `gh` and keyring commands or fixture backends. Live credentials, repository permissions and GitHub responses are outside these gates. |
+
+The [configured workflow](.github/workflows/check.yml) runs the portable gate on pushes and pull requests, using `ubuntu-latest` for the public repository. It does not run the native gate or authenticated GitHub smoke tests.
 
 The [data contract](docs/contract.md) and [native design](docs/design.md) cover implementation details. See [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
