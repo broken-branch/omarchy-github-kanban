@@ -90,7 +90,7 @@ Run the portable and native gates separately from the checkout root:
 
 The [configured workflow](.github/workflows/check.yml) runs the portable gate on pushes and pull requests, using `ubuntu-latest` for the public repository. It does not run the native gate or authenticated GitHub smoke tests.
 
-The [data contract](docs/contract.md) and [native design](docs/design.md) cover implementation details. See [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+The [data contract](docs/contract.md) and [native design](docs/design.md) cover implementation details. The [GitHub access failure walkthrough](docs/failure-walkthrough.md) maps each access failure to its code, board state and test. See [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 ## License
 
