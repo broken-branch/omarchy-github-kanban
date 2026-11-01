@@ -84,11 +84,15 @@ class SelectedAccessTest(BackendTestCase):
         ]
         for message, code, retryable in cases:
             with self.subTest(code=code):
+                gh_log = self.root / f"gh-{code}.log"
                 response = self.reply(
                     "snapshot", FAKE_SECRET_VALUE=credential, FAKE_GH_ERROR=message,
+                    FAKE_GH_LOG=gh_log,
                 )
+                self.assertFalse(response["ok"])
                 self.assertEqual(response["code"], code)
                 self.assertEqual(response["retryable"], retryable)
+                self.assertEqual(len(gh_log.read_text(encoding="utf-8").splitlines()), 1)
         (self.bin / "gh").unlink()
         missing_gh_bin = self.root / "missing-gh-bin"
         missing_gh_bin.mkdir()
@@ -141,6 +145,29 @@ class SelectedAccessTest(BackendTestCase):
         self.assertTrue(response["ok"])
         cards = response["data"]["snapshot"]["items"]
         self.assertTrue(all(not card["checksAvailable"] for card in cards if card["kind"] == "pr"))
+
+    def test_selected_snapshot_recovers_from_nonzero_gh_check_permission_errors(self):
+        credential = "sentinel-" + uuid.uuid4().hex
+        self.add_repo()
+        self.reply("auth-set", "--owner", "octo", "--mode", "selected")
+        response = self.reply(
+            "snapshot", FAKE_GH_FIXTURE=FIXTURES / "snapshot.json", FAKE_SECRET_VALUE=credential,
+            FAKE_GH_CHECKS_DENIED="1",
+            GH_TOKEN="ambient-gh-token",
+            FAKE_GH_EXPECT_TOKEN=credential,
+        )
+        self.assertTrue(response["ok"], response)
+        cards = response["data"]["snapshot"]["items"]
+        prs = [card for card in cards if card["kind"] == "pr"]
+        self.assertEqual(len(prs), 10)
+        self.assertTrue(all(not card["checksAvailable"] for card in prs))
+        self.assertTrue(all(card["checkState"] == "unknown" for card in prs))
+        invocations = [json.loads(line) for line in self.gh_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(invocations), 5)
+        queries = [next(argument for argument in invocation if argument.startswith("query="))
+                   for invocation in invocations]
+        self.assertIn("statusCheckRollup", queries[1])
+        self.assertTrue(all("statusCheckRollup" not in query for query in queries[2:]))
 
     def test_terminal_helper_sends_token_only_to_secret_tool_stdin(self):
         credential = "sentinel-" + uuid.uuid4().hex
