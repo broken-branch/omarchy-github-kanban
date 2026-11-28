@@ -253,11 +253,11 @@ def graphql_list(collection: str, repo: str, limit: int, deadline: float,
     result: list[Any] = []
     cursor = "null"
     while len(result) < limit:
-        raw = run_gh([
-            "api", "graphql", "--include", "-f", "query=" + graphql_query(collection, include_checks),
-            "-F", "owner=" + owner, "-F", "name=" + name, "-F", "cursor=" + cursor,
-        ], deadline, token)
         try:
+            raw = run_gh([
+                "api", "graphql", "--include", "-f", "query=" + graphql_query(collection, include_checks),
+                "-F", "owner=" + owner, "-F", "name=" + name, "-F", "cursor=" + cursor,
+            ], deadline, token)
             nodes, page_info = graph_nodes(raw, collection)
         except DomainError as error:
             if token is not None and include_checks and checks_permission_error(getattr(error, "source_stderr", "")):

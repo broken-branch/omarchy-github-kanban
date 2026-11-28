@@ -42,7 +42,7 @@ Detail failures appear in the detail panel with Retry (`app/Controller.qml:185�
 
 Reported failing checks, changes requested, merge conflicts, and issue blockers are valid card data. They can place cards in Blocked (`backend.py:305–310`, `backend_cards.py:106–121,194–205`); `B.test_snapshot_derives_lanes_checks_sorting_and_deduplicates_linked_issue` pins those cases. They do not mean GitHub access failed.
 
-## Fake backend and a reproduced gap
+## Fake backend and a fixed gap
 
 `tests/fixtures/fake_backend.py` emits protocol replies directly; it does not call `backend.py`. Its native probe coverage is source evidence only:
 
@@ -51,7 +51,7 @@ Reported failing checks, changes requested, merge conflicts, and issue blockers 
 - Detail number 99 sleeps for 60 seconds (fixture lines 112–118). `scripts/app-probe:223–227`, `request-timeout`, expects `backend_error` in detail and the child to exit. This exercises the UI deadline, unlike the mocked `gh` timeout tests above.
 - A `KANBAN_PROBE_WINDOWS_FAIL` marker returns `backend_error` (fixture lines 93–101). `scripts/app-probe:343–350`, `failed-last-window-write`, expects the last window to close and remembered windows to remain unchanged. Real writes route through `backend.py:460–465` and `backend_config.py:159–183`; this fake does not simulate a real filesystem error. Fixture guards for invalid `repo-select` arguments and unsupported commands (lines 87–90,126–127) have no dedicated assertion here.
 
-**Observed gap:** `docs/contract.md:102` promises selected-mode snapshot fallback for a named check-permission rejection. With `FAKE_GH_CHECKS_DENIED=1`, the snapshot instead returns `forbidden` after two calls (issues, then open PRs). `backend.py:256–259` calls `run_gh` outside the `try` at line 260, so the nonzero-exit `DomainError` never becomes `ChecksPermissionDenied`. The fallback at line 301 is skipped; the board follows the error path above. Existing tests cover the successful partial-response fallback and detail fallback, but do not pin this snapshot case. No code was changed.
+**Fixed gap:** `docs/contract.md:102` promises selected-mode snapshot fallback for a named check-permission rejection. When this walkthrough was written, `FAKE_GH_CHECKS_DENIED=1` made the snapshot return `forbidden` after two calls (issues, then open PRs): `graphql_list` in `backend.py` called `run_gh` outside its `try`, so the nonzero-exit `DomainError` never became `ChecksPermissionDenied` and the fallback was skipped. `run_gh` now sits inside the `try`, so the snapshot falls back to a snapshot without checks. `tests/test_selected_access.py` pins it in `test_selected_snapshot_recovers_from_nonzero_gh_check_permission_errors`.
 
 ## Commands and observed output
 
